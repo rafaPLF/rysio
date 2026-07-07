@@ -401,15 +401,25 @@ class TicketManageView(discord.ui.View):
         if interaction.guild is None or not isinstance(interaction.channel, discord.TextChannel):
             await interaction.response.send_message("Das geht nur in einem Server.", ephemeral=True)
             return
-        if not can_manage_guild(interaction.client, interaction.user) and not await can_use_moderation(interaction.client, interaction.user, interaction.guild.id):
-            await interaction.response.send_message("Dafuer brauchst du Moderations-Zugriff.", ephemeral=True)
+        ticket_service = interaction.client.tickets  # type: ignore[attr-defined]
+        ticket = await ticket_service.get_ticket(interaction.client, interaction.channel.id)
+        is_staff = can_manage_guild(interaction.client, interaction.user) or await can_use_moderation(
+            interaction.client,
+            interaction.user,
+            interaction.guild.id,
+        )
+        is_ticket_owner = ticket is not None and ticket.user_id == interaction.user.id
+        if not is_staff and not is_ticket_owner:
+            await interaction.response.send_message(
+                "Nur das Team oder der Ticket-Ersteller kann dieses Ticket schliessen.",
+                ephemeral=True,
+            )
             return
 
         language = await interaction.client.guild_config.get_language(  # type: ignore[attr-defined]
             interaction.client.database,
             interaction.guild.id,
         )
-        ticket_service = interaction.client.tickets  # type: ignore[attr-defined]
         ticket, transcript_path = await ticket_service.close_ticket(interaction.client, interaction.channel, interaction.user)
         if ticket is None:
             message = interaction.client.localization.translate("tickets.not_found", language=language)  # type: ignore[attr-defined]
