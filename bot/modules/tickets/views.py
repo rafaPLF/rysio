@@ -354,12 +354,21 @@ class TicketManageView(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
 
+    async def _has_staff_access(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild is None:
+            return False
+        return can_manage_guild(interaction.client, interaction.user) or await can_use_moderation(
+            interaction.client,
+            interaction.user,
+            interaction.guild.id,
+        )
+
     @discord.ui.button(label="Claim", style=discord.ButtonStyle.blurple, custom_id="tickets:claim")
     async def claim_ticket(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
         if interaction.guild is None or not isinstance(interaction.channel, discord.TextChannel):
             await interaction.response.send_message("Das geht nur in einem Server.", ephemeral=True)
             return
-        if not await can_use_moderation(interaction.client, interaction.user, interaction.guild.id):
+        if not await self._has_staff_access(interaction):
             await interaction.response.send_message("Dafuer brauchst du Moderations-Zugriff.", ephemeral=True)
             return
 
@@ -381,7 +390,7 @@ class TicketManageView(discord.ui.View):
         if interaction.guild is None or not isinstance(interaction.channel, discord.TextChannel):
             await interaction.response.send_message("Das geht nur in einem Server.", ephemeral=True)
             return
-        if not await can_use_moderation(interaction.client, interaction.user, interaction.guild.id):
+        if not await self._has_staff_access(interaction):
             await interaction.response.send_message("Dafuer brauchst du Moderations-Zugriff.", ephemeral=True)
             return
 
@@ -403,11 +412,7 @@ class TicketManageView(discord.ui.View):
             return
         ticket_service = interaction.client.tickets  # type: ignore[attr-defined]
         ticket = await ticket_service.get_ticket(interaction.client, interaction.channel.id)
-        is_staff = can_manage_guild(interaction.client, interaction.user) or await can_use_moderation(
-            interaction.client,
-            interaction.user,
-            interaction.guild.id,
-        )
+        is_staff = await self._has_staff_access(interaction)
         is_ticket_owner = ticket is not None and ticket.user_id == interaction.user.id
         if not is_staff and not is_ticket_owner:
             await interaction.response.send_message(
