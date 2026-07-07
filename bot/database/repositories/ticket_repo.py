@@ -42,6 +42,7 @@ class TicketRepository:
         category_id: int | None,
         category_ids_json: str | None,
         topic_options_json: str | None,
+        topic_routes_json: str | None,
         support_role_id: int | None,
         welcome_message: str | None,
     ) -> TicketPanel:
@@ -54,6 +55,7 @@ class TicketRepository:
             category_id=category_id,
             category_ids_json=category_ids_json,
             topic_options_json=topic_options_json,
+            topic_routes_json=topic_routes_json,
             support_role_id=support_role_id,
             welcome_message=welcome_message,
         )
@@ -72,6 +74,7 @@ class TicketRepository:
         category_id: int | None,
         category_ids_json: str | None,
         topic_options_json: str | None,
+        topic_routes_json: str | None,
         support_role_id: int | None,
         welcome_message: str | None,
     ) -> TicketPanel:
@@ -82,6 +85,7 @@ class TicketRepository:
         panel.category_id = category_id
         panel.category_ids_json = category_ids_json
         panel.topic_options_json = topic_options_json
+        panel.topic_routes_json = topic_routes_json
         panel.support_role_id = support_role_id
         panel.welcome_message = welcome_message
         await self.session.flush()

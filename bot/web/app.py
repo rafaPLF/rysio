@@ -151,6 +151,36 @@ def _parse_ticket_panel_topics(panel) -> list[str]:
     return topics[:25]
 
 
+def _parse_ticket_panel_topic_routes(panel) -> list[dict[str, str | None]]:
+    raw_value = getattr(panel, "topic_routes_json", None)
+    if not raw_value:
+        return []
+    try:
+        parsed = json.loads(raw_value)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+
+    routes: list[dict[str, str | None]] = []
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            continue
+        topic = str(entry.get("topic", "")).strip()
+        if not topic:
+            continue
+        category_id = entry.get("category_id")
+        support_role_id = entry.get("support_role_id")
+        routes.append(
+            {
+                "topic": topic,
+                "category_id": str(category_id) if category_id not in (None, "", "null") else None,
+                "support_role_id": str(support_role_id) if support_role_id not in (None, "", "null") else None,
+            }
+        )
+    return routes[:25]
+
+
 def _serialize_ticket_panel(panel, guild: discord.Guild) -> dict[str, Any]:
     channel = guild.get_channel(panel.channel_id)
     category_ids = _parse_ticket_panel_category_ids(panel)
@@ -163,6 +193,20 @@ def _serialize_ticket_panel(panel, guild: discord.Guild) -> dict[str, Any]:
     category = categories[0] if categories else None
     support_role = guild.get_role(panel.support_role_id) if panel.support_role_id else None
     topics = _parse_ticket_panel_topics(panel)
+    topic_routes = _parse_ticket_panel_topic_routes(panel)
+    route_details: list[dict[str, Any]] = []
+    for route in topic_routes:
+        category = guild.get_channel(int(route["category_id"])) if route.get("category_id") else None
+        role = guild.get_role(int(route["support_role_id"])) if route.get("support_role_id") else None
+        route_details.append(
+            {
+                "topic": route["topic"],
+                "category_id": route.get("category_id"),
+                "category_name": category.name if isinstance(category, discord.CategoryChannel) else None,
+                "support_role_id": route.get("support_role_id"),
+                "support_role_name": role.name if isinstance(role, discord.Role) else None,
+            }
+        )
     return {
         "id": panel.id,
         "channel_id": str(panel.channel_id),
@@ -175,6 +219,7 @@ def _serialize_ticket_panel(panel, guild: discord.Guild) -> dict[str, Any]:
         "category_ids": [str(category_id) for category_id in category_ids],
         "category_names": [category.name for category in categories],
         "topic_options": topics,
+        "topic_routes": route_details,
         "support_role_id": str(panel.support_role_id) if panel.support_role_id else None,
         "support_role_name": support_role.name if support_role else None,
         "welcome_message": panel.welcome_message or "",
@@ -1298,6 +1343,69 @@ def _parse_ticket_panel_topics_payload(payload: dict[str, Any]) -> list[str] | w
     return topics[:25]
 
 
+def _parse_ticket_panel_topic_routes_payload(
+    payload: dict[str, Any],
+    guild: discord.Guild,
+    topic_options: list[str],
+) -> list[dict[str, int | str | None]] | web.Response:
+    raw_values = payload.get("topic_routes")
+    if raw_values is None:
+        return []
+    if not isinstance(raw_values, list):
+        return web.json_response({"error": "invalid_topic_routes"}, status=400)
+
+    known_topics = set(topic_options)
+    routes: list[dict[str, int | str | None]] = []
+    seen_topics: set[str] = set()
+
+    for raw_entry in raw_values[:25]:
+        if not isinstance(raw_entry, dict):
+            return web.json_response({"error": "invalid_topic_route_entry"}, status=400)
+
+        topic = str(raw_entry.get("topic", "")).strip()
+        if not topic:
+            continue
+        if topic not in known_topics:
+            return web.json_response({"error": "topic_route_not_in_topic_options"}, status=400)
+        if topic in seen_topics:
+            continue
+
+        category_id: int | None = None
+        support_role_id: int | None = None
+
+        raw_category_id = str(raw_entry.get("category_id", "")).strip()
+        raw_support_role_id = str(raw_entry.get("support_role_id", "")).strip()
+
+        if raw_category_id:
+            try:
+                category_id = int(raw_category_id)
+            except ValueError:
+                return web.json_response({"error": "invalid_topic_route_category_id"}, status=400)
+            category = guild.get_channel(category_id)
+            if not isinstance(category, discord.CategoryChannel):
+                return web.json_response({"error": "topic_route_category_not_found"}, status=404)
+
+        if raw_support_role_id:
+            try:
+                support_role_id = int(raw_support_role_id)
+            except ValueError:
+                return web.json_response({"error": "invalid_topic_route_support_role_id"}, status=400)
+            role = guild.get_role(support_role_id)
+            if role is None:
+                return web.json_response({"error": "topic_route_support_role_not_found"}, status=404)
+
+        routes.append(
+            {
+                "topic": topic,
+                "category_id": category_id,
+                "support_role_id": support_role_id,
+            }
+        )
+        seen_topics.add(topic)
+
+    return routes
+
+
 async def create_ticket_panel(request: web.Request) -> web.Response:
     guild = await _get_authorized_guild(request)
     if guild is None:
@@ -1340,6 +1448,10 @@ async def create_ticket_panel(request: web.Request) -> web.Response:
     if isinstance(topic_result, web.Response):
         return topic_result
     topic_options = topic_result
+    topic_routes_result = _parse_ticket_panel_topic_routes_payload(payload, guild, topic_options)
+    if isinstance(topic_routes_result, web.Response):
+        return topic_routes_result
+    topic_routes = topic_routes_result
 
     support_role = None
     if support_role_id_raw:
@@ -1385,6 +1497,7 @@ async def create_ticket_panel(request: web.Request) -> web.Response:
             category_id=category.id if category else None,
             category_ids_json=json.dumps(category_ids) if category_ids else None,
             topic_options_json=json.dumps(topic_options) if topic_options else None,
+            topic_routes_json=json.dumps(topic_routes) if topic_routes else None,
             support_role_id=support_role.id if support_role else None,
             welcome_message=welcome_message or None,
         )
@@ -1606,6 +1719,10 @@ async def update_ticket_panel(request: web.Request) -> web.Response:
     if isinstance(topic_result, web.Response):
         return topic_result
     topic_options = topic_result
+    topic_routes_result = _parse_ticket_panel_topic_routes_payload(payload, guild, topic_options)
+    if isinstance(topic_routes_result, web.Response):
+        return topic_routes_result
+    topic_routes = topic_routes_result
 
     support_role = None
     if support_role_id_raw:
@@ -1675,6 +1792,7 @@ async def update_ticket_panel(request: web.Request) -> web.Response:
             category_id=category.id if category else None,
             category_ids_json=json.dumps(category_ids) if category_ids else None,
             topic_options_json=json.dumps(topic_options) if topic_options else None,
+            topic_routes_json=json.dumps(topic_routes) if topic_routes else None,
             support_role_id=support_role.id if support_role else None,
             welcome_message=welcome_message or None,
         )

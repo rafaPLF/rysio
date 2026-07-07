@@ -119,6 +119,8 @@ class DatabaseSessionManager:
                 connection.execute(text("ALTER TABLE ticket_panels ADD COLUMN category_ids_json TEXT"))
             if "topic_options_json" not in ticket_panel_columns:
                 connection.execute(text("ALTER TABLE ticket_panels ADD COLUMN topic_options_json TEXT"))
+            if "topic_routes_json" not in ticket_panel_columns:
+                connection.execute(text("ALTER TABLE ticket_panels ADD COLUMN topic_routes_json TEXT"))
             if "welcome_message" not in ticket_panel_columns:
                 connection.execute(text("ALTER TABLE ticket_panels ADD COLUMN welcome_message TEXT"))
 

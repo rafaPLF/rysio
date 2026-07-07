@@ -133,6 +133,7 @@ class TicketsGroup(app_commands.Group):
                 category_id=category.id if category else None,
                 category_ids_json=f"[{category.id}]" if category else None,
                 topic_options_json=json.dumps(topic_options) if topic_options else None,
+                topic_routes_json=None,
                 support_role_id=support_role.id if support_role else None,
                 welcome_message=welcome_message.strip() if welcome_message else None,
             )

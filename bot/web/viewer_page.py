@@ -225,6 +225,40 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
       color: var(--yellow);
     }}
     .panel-meta, .ticket-meta {{ display: grid; gap: 8px; color: var(--muted); font-size: 13px; margin-top: 10px; }}
+    .topic-route-list {{ display: grid; gap: 10px; }}
+    .topic-route-card {{
+      padding: 12px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: rgba(47, 55, 66, 0.72);
+    }}
+    .topic-route-grid {{
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(180px, 1fr) minmax(180px, 1fr);
+      gap: 10px;
+      align-items: end;
+    }}
+    .topic-route-name {{
+      display: flex;
+      align-items: center;
+      min-height: 48px;
+      padding: 0 14px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: rgba(43, 50, 60, 0.98);
+      color: var(--text);
+      font-weight: 700;
+    }}
+    .topic-route-hint {{
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      border: 1px dashed var(--border);
+      background: rgba(47, 55, 66, 0.58);
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
+    }}
     .ticket-note-list {{ display: grid; gap: 8px; margin-top: 12px; }}
     .ticket-note {{
       padding: 10px; border-radius: 12px; border: 1px solid var(--border); background: rgba(47, 55, 66, 0.7);
@@ -239,6 +273,7 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
       .page {{ width: calc(100% - 18px); margin: 10px auto 24px; }}
       .topbar, .sidebar, .content-shell {{ padding: 14px; }}
       .summary-card {{ min-width: 100%; }}
+      .topic-route-grid {{ grid-template-columns: 1fr; }}
     }}
   </style>
 </head>
@@ -543,13 +578,12 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
                   </select>
                 </div>
                 <div>
-                  <label for="ticketCategorySelect">Ticket Kategorie</label>
-                  <select id="ticketCategorySelect">
-                    <option value="">Keine Kategorie</option>
+                  <label for="ticketCategorySelect">Standard Kategorien</label>
+                  <select id="ticketCategorySelect" multiple size="5">
                   </select>
                 </div>
                 <div>
-                  <label for="ticketSupportRoleSelect">Support Rolle</label>
+                  <label for="ticketSupportRoleSelect">Standard Support Rolle</label>
                   <select id="ticketSupportRoleSelect">
                     <option value="">Keine Support Rolle</option>
                   </select>
@@ -565,6 +599,16 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
                 <div>
                   <label for="ticketWelcomeInput">Erste Auto-Nachricht im Ticket</label>
                   <textarea id="ticketWelcomeInput" placeholder="Optional: z. B. Hallo User, beschreibe bitte dein Anliegen."></textarea>
+                </div>
+                <div>
+                  <label for="ticketTopicsInput">Ticket Themen</label>
+                  <textarea id="ticketTopicsInput" placeholder="Optional: z. B. Bug, Finanzen, Bewerbung&#10;Ein Thema pro Zeile oder kommagetrennt."></textarea>
+                </div>
+                <div>
+                  <label>Themen Routing</label>
+                  <div id="ticketTopicRoutesList" class="topic-route-list">
+                    <div class="topic-route-hint">Wenn du Themen eintraegst, kannst du hier pro Thema eine eigene Kategorie und eine eigene zustaendige Rolle setzen.</div>
+                  </div>
                 </div>
               </div>
               <div class="button-row" style="margin-top:14px;">
@@ -693,6 +737,8 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
     const ticketTitleInput = document.getElementById("ticketTitleInput");
     const ticketDescriptionInput = document.getElementById("ticketDescriptionInput");
     const ticketWelcomeInput = document.getElementById("ticketWelcomeInput");
+    const ticketTopicsInput = document.getElementById("ticketTopicsInput");
+    const ticketTopicRoutesList = document.getElementById("ticketTopicRoutesList");
     const ticketPanelsList = document.getElementById("ticketPanelsList");
     const activeTicketsList = document.getElementById("activeTicketsList");
     const ticketFormHeading = document.getElementById("ticketFormHeading");
@@ -870,6 +916,7 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
         ticketTitleInput.value = saved.ticketTitle || "Support Ticket";
         ticketDescriptionInput.value = saved.ticketDescription || "Klicke unten auf den Button, um ein Ticket zu erstellen.";
         ticketWelcomeInput.value = saved.ticketWelcome || "";
+        ticketTopicsInput.value = saved.ticketTopics || "";
         sessionToken = saved.sessionToken || "";
         preferredGuildId = saved.selectedGuildId || "";
         currentPanelView = saved.panelView || "overview";
@@ -885,6 +932,7 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
         ticketTitle: ticketTitleInput.value,
         ticketDescription: ticketDescriptionInput.value,
         ticketWelcome: ticketWelcomeInput.value,
+        ticketTopics: ticketTopicsInput.value,
         sessionToken,
         selectedGuildId: preferredGuildId || guildSelect.value || "",
         panelView: currentPanelView,
@@ -942,16 +990,112 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
       verificationErrorText.textContent = message;
     }}
 
+    function getSelectedValues(selectElement) {{
+      return [...selectElement.selectedOptions]
+        .map((option) => option.value)
+        .filter((value) => value);
+    }}
+
+    function setSelectedValues(selectElement, values) {{
+      const selectedSet = new Set((values || []).map((value) => String(value)));
+      for (const option of selectElement.options) {{
+        option.selected = selectedSet.has(option.value);
+      }}
+    }}
+
+    function parseTopicOptions(value) {{
+      return [...new Set(
+        String(value || "")
+          .split(/\r?\n|,/)
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+      )].slice(0, 25);
+    }}
+
+    function normalizeTopicKey(topic) {{
+      return String(topic || "").trim().toLowerCase();
+    }}
+
+    function readTicketTopicRoutesFromForm() {{
+      return [...ticketTopicRoutesList.querySelectorAll("[data-ticket-topic-route]")]
+        .map((row) => {{
+          const topic = row.getAttribute("data-topic") || "";
+          const categorySelect = row.querySelector("[data-topic-route-category]");
+          const roleSelect = row.querySelector("[data-topic-route-role]");
+          return {{
+            topic,
+            category_id: categorySelect?.value || null,
+            support_role_id: roleSelect?.value || null,
+          }};
+        }})
+        .filter((entry) => entry.topic);
+    }}
+
+    function renderTicketTopicRoutes(topics = [], initialRoutes = []) {{
+      const normalizedRoutes = new Map(
+        (initialRoutes || [])
+          .filter((entry) => entry && entry.topic)
+          .map((entry) => [normalizeTopicKey(entry.topic), entry])
+      );
+
+      if (!topics.length) {{
+        ticketTopicRoutesList.innerHTML = '<div class="topic-route-hint">Wenn du Themen eintraegst, kannst du hier pro Thema eine eigene Kategorie und eine eigene zustaendige Rolle setzen.</div>';
+        return;
+      }}
+
+      const categories = currentOverview?.categories || [];
+      const roles = currentOverview?.roles || [];
+
+      ticketTopicRoutesList.innerHTML = topics.map((topic) => {{
+        const categoryOptions = ['<option value="">Standard Kategorie verwenden</option>']
+          .concat(categories.map((category) => `<option value="${{escapeHtml(category.id)}}">${{escapeHtml(category.name)}}</option>`))
+          .join("");
+        const roleOptions = ['<option value="">Standard Support Rolle verwenden</option>']
+          .concat(roles.map((role) => `<option value="${{escapeHtml(role.id)}}">${{escapeHtml(role.name)}}</option>`))
+          .join("");
+
+        return `
+          <div class="topic-route-card" data-ticket-topic-route data-topic="${{escapeHtml(topic)}}">
+            <div class="topic-route-grid">
+              <div>
+                <label>Thema</label>
+                <div class="topic-route-name">${{escapeHtml(topic)}}</div>
+              </div>
+              <div>
+                <label>Kategorie</label>
+                <select data-topic-route-category>${{categoryOptions}}</select>
+              </div>
+              <div>
+                <label>Zustaendige Rolle</label>
+                <select data-topic-route-role>${{roleOptions}}</select>
+              </div>
+            </div>
+          </div>
+        `;
+      }}).join("");
+
+      for (const row of ticketTopicRoutesList.querySelectorAll("[data-ticket-topic-route]")) {{
+        const topic = row.getAttribute("data-topic") || "";
+        const route = normalizedRoutes.get(normalizeTopicKey(topic)) || {{}};
+        const categorySelect = row.querySelector("[data-topic-route-category]");
+        const roleSelect = row.querySelector("[data-topic-route-role]");
+        if (categorySelect) categorySelect.value = route.category_id || "";
+        if (roleSelect) roleSelect.value = route.support_role_id || "";
+      }}
+    }}
+
     function resetTicketForm() {{
       editingPanelId = null;
       ticketFormHeading.textContent = "Neues Ticket-Panel erstellen";
       saveTicketPanelButton.textContent = "Ticket-Panel erstellen";
       ticketChannelSelect.value = "";
-      ticketCategorySelect.value = "";
+      setSelectedValues(ticketCategorySelect, []);
       ticketSupportRoleSelect.value = "";
       ticketTitleInput.value = "Support Ticket";
       ticketDescriptionInput.value = "Klicke unten auf den Button, um ein Ticket zu erstellen.";
       ticketWelcomeInput.value = "";
+      ticketTopicsInput.value = "";
+      renderTicketTopicRoutes([]);
     }}
 
     function resetNotificationForm() {{
@@ -1002,11 +1146,13 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
       ticketFormHeading.textContent = `Ticket-Panel bearbeiten (#${{panel.channel_name}})`;
       saveTicketPanelButton.textContent = "Ticket-Panel speichern";
       ticketChannelSelect.value = panel.channel_id || "";
-      ticketCategorySelect.value = panel.category_id || "";
+      setSelectedValues(ticketCategorySelect, panel.category_ids || (panel.category_id ? [panel.category_id] : []));
       ticketSupportRoleSelect.value = panel.support_role_id || "";
       ticketTitleInput.value = panel.title || "Support Ticket";
       ticketDescriptionInput.value = panel.description_text || "";
       ticketWelcomeInput.value = panel.welcome_message || "";
+      ticketTopicsInput.value = (panel.topic_options || []).join("\n");
+      renderTicketTopicRoutes(panel.topic_options || [], panel.topic_routes || []);
       statusText.textContent = `Bearbeitungsmodus fuer Panel #${{panel.id}} aktiviert.`;
       window.scrollTo({{ top: 0, behavior: "smooth" }});
     }}
@@ -1172,8 +1318,12 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
           <div class="panel-meta">
             <div>Titel: <strong>${{escapeHtml(panel.title || "Support Ticket")}}</strong></div>
             <div>Beschreibung: ${{escapeHtml(panel.description_text || "-")}}</div>
-            <div>Kategorie: ${{escapeHtml(panel.category_name || "Keine")}}</div>
+            <div>Kategorien: ${{escapeHtml((panel.category_names && panel.category_names.length ? panel.category_names.join(", ") : (panel.category_name || "Keine")))}}</div>
+            <div>Themen: ${{escapeHtml((panel.topic_options && panel.topic_options.length ? panel.topic_options.join(", ") : "Keine"))}}</div>
             <div>Support Rolle: ${{escapeHtml(panel.support_role_name || "Keine")}}</div>
+            <div>Themen-Routing: ${{escapeHtml((panel.topic_routes && panel.topic_routes.length
+              ? panel.topic_routes.map((route) => `${{route.topic}} -> ${{route.category_name || "Standard Kategorie"}} / ${{route.support_role_name || "Standard Rolle"}}`).join(" | ")
+              : "Kein spezielles Routing"))}}</div>
             <div>Welcome: ${{escapeHtml(panel.welcome_message || "Keine Auto-Nachricht gesetzt.")}}</div>
             <div>Message ID: <code>${{escapeHtml(panel.message_id)}}</code></div>
           </div>
@@ -1300,7 +1450,9 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
         verificationChannelSelect.appendChild(verificationOption);
       }}
 
-      ticketCategorySelect.innerHTML = '<option value="">Keine Kategorie</option>';
+      const currentTopicRoutes = readTicketTopicRoutesFromForm();
+
+      ticketCategorySelect.innerHTML = '';
       statsCategorySelect.innerHTML = '<option value="">Keine Kategorie</option>';
       for (const category of overview.categories || []) {{
         const option = document.createElement("option");
@@ -1334,6 +1486,7 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
         verificationRoleSelect.appendChild(verificationRoleOption);
       }}
 
+      renderTicketTopicRoutes(parseTopicOptions(ticketTopicsInput.value), currentTopicRoutes);
       renderStats(overview.stats || []);
       renderNotifications(overview.notifications || []);
       renderVerification(overview.verification || null);
@@ -1816,11 +1969,13 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
       const wasEditing = Boolean(editingPanelId);
       const payload = {{
         channel_id: ticketChannelSelect.value,
-        category_id: ticketCategorySelect.value,
+        category_ids: getSelectedValues(ticketCategorySelect),
         support_role_id: ticketSupportRoleSelect.value,
         title: ticketTitleInput.value.trim(),
         description_text: ticketDescriptionInput.value.trim(),
         welcome_message: ticketWelcomeInput.value.trim(),
+        topic_options: parseTopicOptions(ticketTopicsInput.value),
+        topic_routes: readTicketTopicRoutesFromForm(),
       }};
 
       if (!guildId) {{ setError("Bitte zuerst einen Discord Server auswaehlen."); return; }}
@@ -1942,6 +2097,10 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
     }});
     document.getElementById("saveButton").addEventListener("click", saveState);
     document.getElementById("reloadOverviewButton").addEventListener("click", loadOverview);
+    ticketTopicsInput.addEventListener("input", () => {{
+      const existingRoutes = readTicketTopicRoutesFromForm();
+      renderTicketTopicRoutes(parseTopicOptions(ticketTopicsInput.value), existingRoutes);
+    }});
     saveStatsButton.addEventListener("click", saveStats);
     refreshStatsButton.addEventListener("click", refreshStatsNow);
     resetStatsButton.addEventListener("click", resetStatsForm);

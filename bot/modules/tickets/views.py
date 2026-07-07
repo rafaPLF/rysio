@@ -56,6 +56,47 @@ def _get_panel_topic_options(panel) -> list[str]:
     return topics[:25]
 
 
+def _get_panel_topic_routes(panel) -> dict[str, dict[str, int | None]]:
+    raw_value = getattr(panel, "topic_routes_json", None)
+    if not raw_value:
+        return {}
+    try:
+        parsed = json.loads(raw_value)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed, list):
+        return {}
+
+    routes: dict[str, dict[str, int | None]] = {}
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            continue
+        topic = str(entry.get("topic", "")).strip()
+        if not topic:
+            continue
+
+        category_id: int | None = None
+        support_role_id: int | None = None
+        raw_category_id = entry.get("category_id")
+        raw_support_role_id = entry.get("support_role_id")
+        try:
+            if raw_category_id not in (None, "", "null"):
+                category_id = int(raw_category_id)
+        except (TypeError, ValueError):
+            category_id = None
+        try:
+            if raw_support_role_id not in (None, "", "null"):
+                support_role_id = int(raw_support_role_id)
+        except (TypeError, ValueError):
+            support_role_id = None
+
+        routes[topic] = {
+            "category_id": category_id,
+            "support_role_id": support_role_id,
+        }
+    return routes
+
+
 def _resolve_panel_categories(guild: discord.Guild, panel) -> list[discord.CategoryChannel]:
     categories: list[discord.CategoryChannel] = []
     for category_id in _get_panel_category_ids(panel):
@@ -82,6 +123,11 @@ async def _create_ticket_from_panel(
         interaction.guild.id,
     )
     support_role = interaction.guild.get_role(panel.support_role_id) if panel.support_role_id else None
+    topic_route = _get_panel_topic_routes(panel).get(selected_topic or "")
+    if topic_route and topic_route.get("support_role_id"):
+        routed_role = interaction.guild.get_role(int(topic_route["support_role_id"]))
+        if isinstance(routed_role, discord.Role):
+            support_role = routed_role
     bot_member = interaction.guild.me or interaction.guild.get_member(interaction.client.user.id)  # type: ignore[attr-defined]
     if bot_member is None:
         return None, "Bot-Mitglied konnte nicht gefunden werden."
@@ -246,6 +292,28 @@ class TicketTopicSelect(discord.ui.Select):
                 ephemeral=True,
             )
             return
+
+        topic_route = _get_panel_topic_routes(self.panel).get(selected_topic)
+        if topic_route and topic_route.get("category_id"):
+            category = interaction.guild.get_channel(int(topic_route["category_id"]))
+            if isinstance(category, discord.CategoryChannel):
+                await interaction.response.defer(ephemeral=True, thinking=True)
+                ticket_channel, error = await _create_ticket_from_panel(
+                    interaction,
+                    self.panel,
+                    category=category,
+                    selected_topic=selected_topic,
+                )
+                if error:
+                    await interaction.followup.send(error, ephemeral=True)
+                    return
+                response = interaction.client.localization.translate(  # type: ignore[attr-defined]
+                    "tickets.created_success",
+                    language=language,
+                    channel=ticket_channel.mention,
+                )
+                await interaction.followup.send(response, ephemeral=True)
+                return
 
         if len(self.categories) > 1:
             await interaction.response.send_message(

@@ -38,6 +38,7 @@ class TicketPanel(Base):
     category_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     category_ids_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     topic_options_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    topic_routes_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     support_role_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     welcome_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
