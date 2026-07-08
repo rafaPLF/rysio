@@ -1970,6 +1970,7 @@ def render_logs_viewer_page(api_base_url: str = "") -> str:
       const payload = {{
         channel_id: ticketChannelSelect.value,
         category_ids: getSelectedValues(ticketCategorySelect),
+        category_id: ticketCategorySelect.value || "",
         support_role_id: ticketSupportRoleSelect.value,
         title: ticketTitleInput.value.trim(),
         description_text: ticketDescriptionInput.value.trim(),
