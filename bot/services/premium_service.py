@@ -20,6 +20,7 @@ class PremiumService:
             "verification.advanced",
             "antispam.advanced",
             "lfg.priority",
+            "branding.guild_identity",
         }
 
         if feature_key in free_features:

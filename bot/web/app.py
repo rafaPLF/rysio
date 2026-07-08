@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +37,13 @@ from bot.web.oauth import (
     pop_state,
 )
 from bot.web.viewer_page import render_logs_viewer_page
+
+
+BRANDING_IMAGE_MAX_BYTES = 4 * 1024 * 1024
+BRANDING_IMAGE_RE = re.compile(
+    r"^data:image/(?P<format>png|jpeg|jpg|webp);base64,(?P<data>[A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
 
 
 def _parse_positive_int(value: str | None, default: int, *, minimum: int, maximum: int) -> int:
@@ -103,6 +113,41 @@ def _serialize_role(role: discord.Role) -> dict[str, Any]:
         "position": role.position,
         "managed": role.managed,
     }
+
+
+def _serialize_guild_branding(bot, guild: discord.Guild, *, member: discord.Member | None = None) -> dict[str, Any]:
+    bot_user = getattr(bot, "user", None)
+    member = member or guild.me or (guild.get_member(bot_user.id) if bot_user else None)
+    avatar_url = str(member.display_avatar.url) if member is not None else (str(bot_user.display_avatar.url) if bot_user else None)
+    return {
+        "nickname": member.nick if member is not None else None,
+        "display_name": member.display_name if member is not None else (bot_user.display_name if bot_user else "Rysio"),
+        "avatar_url": avatar_url,
+        "has_custom_server_avatar": bool(getattr(member, "guild_avatar", None)) if member is not None else False,
+    }
+
+
+def _decode_branding_image(value: str) -> str:
+    match = BRANDING_IMAGE_RE.match(value.strip())
+    if not match:
+        raise ValueError("unsupported_branding_image")
+
+    try:
+        raw_bytes = base64.b64decode(match.group("data"), validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("invalid_branding_image") from exc
+
+    if not raw_bytes:
+        raise ValueError("empty_branding_image")
+    if len(raw_bytes) > BRANDING_IMAGE_MAX_BYTES:
+        raise ValueError("branding_image_too_large")
+
+    image_format = match.group("format").lower()
+    if image_format == "jpg":
+        image_format = "jpeg"
+
+    encoded = base64.b64encode(raw_bytes).decode("ascii")
+    return f"data:image/{image_format};base64,{encoded}"
 
 
 def _display_name_for_member(member: discord.Member | None, fallback_id: int | None) -> str:
@@ -679,11 +724,13 @@ async def get_guild_overview(request: web.Request) -> web.Response:
     async with database.session() as session:
         guild_repo = GuildRepository(session)
         notification_repo = NotificationSubscriptionRepository(session)
+        premium_repo = PremiumRepository(session)
         stat_repo = StatChannelRepository(session)
         ticket_repo = TicketRepository(session)
         note_repo = TicketNoteRepository(session)
         verification_repo = VerificationRepository(session)
         settings = await guild_repo.ensure_settings(guild.id)
+        plan = await premium_repo.get_active_plan(guild.id)
         verification = await verification_repo.get_settings(guild.id)
         notifications = await notification_repo.list_for_guild(guild.id)
         stats = await stat_repo.list_for_guild(guild.id)
@@ -707,6 +754,11 @@ async def get_guild_overview(request: web.Request) -> web.Response:
             "icon": str(guild.icon.url) if guild.icon else None,
             "member_count": guild.member_count,
         },
+        "premium": {
+            "plan": plan,
+            "branding_enabled": bool(bot.premium.has_feature(plan, "branding.guild_identity")),  # type: ignore[attr-defined]
+        },
+        "branding": _serialize_guild_branding(bot, guild),
         "settings": {
             "info_channel_id": str(settings.info_channel_id) if settings.info_channel_id else None,
             "logs_enabled": bool(settings.logs_enabled),
@@ -740,6 +792,118 @@ async def get_guild_overview(request: web.Request) -> web.Response:
         "closed_tickets": serialized_closed_tickets,
     }
     return web.json_response(payload)
+
+
+async def save_guild_branding(request: web.Request) -> web.Response:
+    guild = await _get_authorized_guild(request)
+    if guild is None:
+        return _forbidden("guild_access_denied")
+    if not await _session_can_manage_guild(request, guild):
+        return _forbidden("guild_manage_required")
+
+    bot = request.app["bot"]
+    if bot is None or bot.user is None:
+        return web.json_response({"error": "bot_unavailable"}, status=503)
+
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError:
+        return web.json_response({"error": "invalid_json"}, status=400)
+
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        premium_repo = PremiumRepository(session)
+        plan = await premium_repo.get_active_plan(guild.id)
+
+    if not bot.premium.has_feature(plan, "branding.guild_identity"):  # type: ignore[attr-defined]
+        return _forbidden("premium_required")
+
+    nickname_raw = payload.get("nickname", None)
+    avatar_data_raw = str(payload.get("avatar_data", "")).strip()
+    reset_avatar = bool(payload.get("reset_avatar"))
+    has_nickname = "nickname" in payload
+    has_avatar = bool(avatar_data_raw) or reset_avatar
+
+    if not has_nickname and not has_avatar:
+        return web.json_response({"error": "no_branding_changes"}, status=400)
+
+    update_payload: dict[str, Any] = {}
+    if has_nickname:
+        nickname = str(nickname_raw or "").strip() or None
+        if nickname is not None and len(nickname) > 32:
+            return web.json_response({"error": "branding_nickname_too_long"}, status=400)
+        update_payload["nick"] = nickname
+
+    if avatar_data_raw:
+        try:
+            update_payload["avatar"] = _decode_branding_image(avatar_data_raw)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+    elif reset_avatar:
+        update_payload["avatar"] = None
+
+    route = discord.http.Route("PATCH", "/guilds/{guild_id}/members/@me", guild_id=guild.id)
+    try:
+        await bot.http.request(route, json=update_payload)
+    except discord.HTTPException as exc:
+        return web.json_response({"error": "branding_update_failed", "details": str(exc)}, status=400)
+
+    member = guild.get_member(bot.user.id)
+    try:
+        member = await guild.fetch_member(bot.user.id)
+    except discord.HTTPException:
+        pass
+
+    return web.json_response(
+        {
+            "updated": True,
+            "premium": {
+                "plan": plan,
+                "branding_enabled": True,
+            },
+            "branding": _serialize_guild_branding(bot, guild, member=member),
+        }
+    )
+
+
+async def delete_guild_branding(request: web.Request) -> web.Response:
+    guild = await _get_authorized_guild(request)
+    if guild is None:
+        return _forbidden("guild_access_denied")
+    if not await _session_can_manage_guild(request, guild):
+        return _forbidden("guild_manage_required")
+
+    bot = request.app["bot"]
+    if bot is None or bot.user is None:
+        return web.json_response({"error": "bot_unavailable"}, status=503)
+
+    route = discord.http.Route("PATCH", "/guilds/{guild_id}/members/@me", guild_id=guild.id)
+    try:
+        await bot.http.request(route, json={"nick": None, "avatar": None})
+    except discord.HTTPException as exc:
+        return web.json_response({"error": "branding_reset_failed", "details": str(exc)}, status=400)
+
+    member = guild.get_member(bot.user.id)
+    try:
+        member = await guild.fetch_member(bot.user.id)
+    except discord.HTTPException:
+        pass
+
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        premium_repo = PremiumRepository(session)
+        plan = await premium_repo.get_active_plan(guild.id)
+
+    return web.json_response(
+        {
+            "deleted": True,
+            "premium": {
+                "plan": plan,
+                "branding_enabled": bool(bot.premium.has_feature(plan, "branding.guild_identity")),  # type: ignore[attr-defined]
+            },
+            "branding": _serialize_guild_branding(bot, guild, member=member),
+        }
+    )
 
 
 async def get_ticket_transcript(request: web.Request) -> web.Response:
@@ -2166,7 +2330,7 @@ async def cors_middleware(request: web.Request, handler):
 
 
 def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_origin: str = "", *, bot=None) -> web.Application:
-    app = web.Application(middlewares=[cors_middleware, auth_middleware])
+    app = web.Application(middlewares=[cors_middleware, auth_middleware], client_max_size=8 * 1024**2)
     app["database"] = database
     app["bot"] = bot
     app["api_token"] = api_token
@@ -2191,6 +2355,8 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_put("/api/admin/guilds/{guild_id:\\d+}/premium", update_admin_guild_premium)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/logs", get_guild_logs)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/overview", get_guild_overview)
+    app.router.add_put("/api/guilds/{guild_id:\\d+}/branding", save_guild_branding)
+    app.router.add_delete("/api/guilds/{guild_id:\\d+}/branding", delete_guild_branding)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/stats", get_guild_stats)
     app.router.add_post("/api/guilds/{guild_id:\\d+}/stats", create_guild_stat)
     app.router.add_post("/api/guilds/{guild_id:\\d+}/stats/refresh", refresh_guild_stats)

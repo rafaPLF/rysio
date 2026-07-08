@@ -364,6 +364,7 @@
             <button class="nav-button" type="button" data-nav-view="verification"><span>Verification</span><span>Access</span></button>
             <button class="nav-button" type="button" data-nav-view="welcome"><span>Welcome</span><span>Join</span></button>
             <button class="nav-button" type="button" data-nav-view="join-to-create"><span>Join to Create</span><span>Voice</span></button>
+            <button class="nav-button" type="button" data-nav-view="branding"><span>Branding</span><span>Premium</span></button>
             <button class="nav-button" type="button" data-nav-view="tickets"><span>Tickets</span><span>Support</span></button>
             <button class="nav-button" type="button" data-nav-view="logs"><span>Logs</span><span>Audit</span></button>
             <button class="nav-button hidden" type="button" data-nav-view="admin" id="adminNavButton"><span>Admin</span><span>Owner</span></button>
@@ -674,6 +675,43 @@
             </section>
           </div>
         </section>
+        <section class="card panel-view hidden" data-panel-view="branding">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-view-title">Branding</h2>
+              <p class="muted">Premium-Server koennen den Bot-Namen und das Bot-Bild direkt pro Server anpassen.</p>
+            </div>
+            <span class="panel-tag">Premium Branding</span>
+          </div>
+          <div class="ticket-grid">
+            <section class="card">
+              <h3>Server-Profil bearbeiten</h3>
+              <div id="brandingPremiumHint" class="empty" style="margin-bottom:14px;">Noch kein Server geladen.</div>
+              <div class="stack">
+                <div>
+                  <label for="brandingNicknameInput">Bot-Name auf diesem Server</label>
+                  <input id="brandingNicknameInput" maxlength="32" placeholder="z. B. Rysio Support">
+                </div>
+                <div>
+                  <label for="brandingAvatarInput">Bot-Bild auf diesem Server</label>
+                  <input id="brandingAvatarInput" type="file" accept="image/png,image/jpeg,image/webp">
+                </div>
+              </div>
+              <div class="button-row" style="margin-top:14px;">
+                <button id="saveBrandingButton" type="button">Branding speichern</button>
+                <button id="resetBrandingButton" type="button" class="danger-button">Branding zuruecksetzen</button>
+              </div>
+              <p id="brandingStatusText" class="meta" style="margin-top:12px;">Bereit.</p>
+              <p id="brandingErrorText" class="error" hidden style="margin-top:8px;"></p>
+            </section>
+            <section class="card">
+              <h3>Aktuelles Server-Profil</h3>
+              <div id="brandingCurrentCard" class="panel-list">
+                <div class="empty">Noch kein Server geladen.</div>
+              </div>
+            </section>
+          </div>
+        </section>
         <section class="card panel-view hidden" data-panel-view="tickets">
           <div class="panel-head">
             <div>
@@ -948,6 +986,14 @@
     const deleteJtcButton = document.getElementById("deleteJtcButton");
     const jtcStatusText = document.getElementById("jtcStatusText");
     const jtcErrorText = document.getElementById("jtcErrorText");
+    const brandingNicknameInput = document.getElementById("brandingNicknameInput");
+    const brandingAvatarInput = document.getElementById("brandingAvatarInput");
+    const brandingPremiumHint = document.getElementById("brandingPremiumHint");
+    const brandingCurrentCard = document.getElementById("brandingCurrentCard");
+    const saveBrandingButton = document.getElementById("saveBrandingButton");
+    const resetBrandingButton = document.getElementById("resetBrandingButton");
+    const brandingStatusText = document.getElementById("brandingStatusText");
+    const brandingErrorText = document.getElementById("brandingErrorText");
     const adminGuildSelect = document.getElementById("adminGuildSelect");
     const adminGuildDetail = document.getElementById("adminGuildDetail");
 
@@ -961,6 +1007,7 @@
     let ownerPanelEnabled = false;
     let adminGuilds = [];
     let selectedAdminGuildId = "";
+    let brandingAvatarData = "";
 
     const STAT_DEFAULT_TEMPLATES = {
       members_total: "All Members: {value}",
@@ -1219,6 +1266,16 @@
       jtcErrorText.textContent = message;
     }
 
+    function setBrandingError(message) {
+      if (!message) {
+        brandingErrorText.hidden = true;
+        brandingErrorText.textContent = "";
+        return;
+      }
+      brandingErrorText.hidden = false;
+      brandingErrorText.textContent = message;
+    }
+
     function getSelectedValues(selectElement) {
       return [...selectElement.selectedOptions]
         .map((option) => option.value)
@@ -1376,6 +1433,14 @@
       setJtcError("");
     }
 
+    function resetBrandingForm() {
+      brandingNicknameInput.value = currentOverview?.branding?.nickname || "";
+      brandingAvatarInput.value = "";
+      brandingAvatarData = "";
+      brandingStatusText.textContent = "Bereit.";
+      setBrandingError("");
+    }
+
     function updateVerificationCaptchaState() {
       const isReactionMode = verificationCaptchaSelect.value === "reaction";
       verificationReactionEmojiWrap.hidden = !isReactionMode;
@@ -1476,6 +1541,41 @@
             <div>Lobby: <strong>${escapeHtml(settings.lobby_channel_name || "Unbekannt")}</strong></div>
             <div>Kategorie: <strong>${escapeHtml(settings.category_name || "Keine")}</strong></div>
             <div>Status: <strong>${settings.enabled ? "bereit" : "aus"}</strong></div>
+          </div>
+        </article>
+      `;
+    }
+
+    function renderBranding(branding, premium) {
+      const isPremium = premium?.branding_enabled === true;
+      brandingPremiumHint.textContent = isPremium
+        ? "Premium ist fuer diesen Server aktiv. Hier kannst du den Bot-Namen und das Bot-Bild server-spezifisch anpassen."
+        : "Dieses Feature ist nur fuer Premium-Server freigeschaltet.";
+      saveBrandingButton.disabled = !isPremium;
+      resetBrandingButton.disabled = !isPremium;
+      brandingAvatarInput.disabled = !isPremium;
+      brandingNicknameInput.disabled = !isPremium;
+
+      if (!branding) {
+        brandingCurrentCard.innerHTML = '<div class="empty">Noch kein Server geladen.</div>';
+        return;
+      }
+
+      brandingCurrentCard.innerHTML = `
+        <article class="panel-card">
+          <div class="panel-head">
+            <div>
+              <strong>${escapeHtml(branding.display_name || "Rysio")}</strong>
+            </div>
+            <span class="panel-tag">${escapeHtml(getPremiumLabel(premium?.plan || "free"))}</span>
+          </div>
+          <div class="summary-card" style="min-width:0; width:100%;">
+            <img class="summary-avatar visible" src="${escapeHtml(branding.avatar_url || "../rysioohnebg.png")}" alt="Bot Profilbild">
+            <div class="summary-copy">
+              <span class="summary-title">${escapeHtml(branding.display_name || "Rysio")}</span>
+              <span class="summary-sub">Nickname: ${escapeHtml(branding.nickname || "Standard")}</span>
+              <span class="summary-sub">Server-Bild: ${branding.has_custom_server_avatar ? "Eigenes Profil aktiv" : "Standard aktiv"}</span>
+            </div>
           </div>
         </article>
       `;
@@ -1956,6 +2056,7 @@
       renderVerification(overview.verification || null);
       renderWelcome(overview.welcome || null, Boolean(overview.members_intent_enabled));
       renderJoinToCreate(overview.join_to_create || null);
+      renderBranding(overview.branding || null, overview.premium || null);
       renderTicketPanels(overview.ticket_panels || []);
       renderActiveTickets(overview.active_tickets || []);
       renderClosedTickets(overview.closed_tickets || []);
@@ -1963,6 +2064,7 @@
       resetVerificationForm();
       resetWelcomeForm();
       resetJtcForm();
+      resetBrandingForm();
     }
 
     async function loadVerificationSettings() {
@@ -2131,6 +2233,8 @@
         verificationCurrentCard.innerHTML = '<div class="empty">Waehle zuerst einen Server aus.</div>';
         welcomeCurrentCard.innerHTML = '<div class="empty">Waehle zuerst einen Server aus.</div>';
         jtcCurrentCard.innerHTML = '<div class="empty">Waehle zuerst einen Server aus.</div>';
+        brandingCurrentCard.innerHTML = '<div class="empty">Waehle zuerst einen Server aus.</div>';
+        brandingPremiumHint.textContent = "Waehle zuerst einen Server aus.";
         ticketPanelsList.innerHTML = '<div class="empty">Waehle zuerst einen Server aus.</div>';
         activeTicketsList.innerHTML = '<div class="empty">Waehle zuerst einen Server aus.</div>';
         statsCountStat.textContent = "0";
@@ -2143,6 +2247,7 @@
         resetVerificationForm();
         resetWelcomeForm();
         resetJtcForm();
+        resetBrandingForm();
         return;
       }
 
@@ -2161,6 +2266,7 @@
         resetVerificationForm();
         resetWelcomeForm();
         resetJtcForm();
+        resetBrandingForm();
         statusText.textContent = `Serverdaten fuer ${payload.guild.name} geladen.`;
       } catch (error) {
         currentOverview = null;
@@ -2169,6 +2275,8 @@
         verificationCurrentCard.innerHTML = '<div class="empty">Verification konnte nicht geladen werden.</div>';
         welcomeCurrentCard.innerHTML = '<div class="empty">Welcome konnte nicht geladen werden.</div>';
         jtcCurrentCard.innerHTML = '<div class="empty">Join to Create konnte nicht geladen werden.</div>';
+        brandingCurrentCard.innerHTML = '<div class="empty">Branding konnte nicht geladen werden.</div>';
+        brandingPremiumHint.textContent = "Branding konnte nicht geladen werden.";
         ticketPanelsList.innerHTML = '<div class="empty">Serverdaten konnten nicht geladen werden.</div>';
         activeTicketsList.innerHTML = '<div class="empty">Tickets konnten nicht geladen werden.</div>';
         statsCountStat.textContent = "0";
@@ -2644,6 +2752,93 @@
       }
     }
 
+    async function saveBranding() {
+      const guildId = guildSelect.value;
+      const apiBaseUrl = normalizeBaseUrl(apiBaseUrlInput.value || DEFAULT_API_BASE_URL);
+      const payload = {
+        nickname: brandingNicknameInput.value.trim(),
+      };
+
+      if (!guildId) {
+        setError("Bitte zuerst einen Discord Server auswaehlen.");
+        setBrandingError("Bitte zuerst einen Discord Server auswaehlen.");
+        brandingStatusText.textContent = "Branding konnte nicht gespeichert werden.";
+        return;
+      }
+
+      if (brandingAvatarData) {
+        payload.avatar_data = brandingAvatarData;
+      }
+
+      setError("");
+      setBrandingError("");
+      statusText.textContent = "Premium-Branding wird gespeichert...";
+      brandingStatusText.textContent = "Premium-Branding wird gespeichert...";
+      try {
+        const response = await fetch(`${apiBaseUrl}/api/guilds/${guildId}/branding`, {
+          method: "PUT",
+          headers: {
+            ...getAuthHeaders(),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+        if (!currentOverview) currentOverview = {};
+        currentOverview.branding = body.branding || null;
+        currentOverview.premium = body.premium || null;
+        renderBranding(body.branding || null, body.premium || null);
+        resetBrandingForm();
+        brandingStatusText.textContent = "Branding gespeichert.";
+        statusText.textContent = "Premium-Branding gespeichert.";
+      } catch (error) {
+        setError(`Branding fehlgeschlagen: ${error.message}`);
+        setBrandingError(`Branding fehlgeschlagen: ${error.message}`);
+        brandingStatusText.textContent = "Branding konnte nicht gespeichert werden.";
+        statusText.textContent = "Premium-Branding konnte nicht gespeichert werden.";
+      }
+    }
+
+    async function resetBrandingToDefault() {
+      const guildId = guildSelect.value;
+      const apiBaseUrl = normalizeBaseUrl(apiBaseUrlInput.value || DEFAULT_API_BASE_URL);
+      if (!guildId) {
+        setError("Bitte zuerst einen Discord Server auswaehlen.");
+        setBrandingError("Bitte zuerst einen Discord Server auswaehlen.");
+        brandingStatusText.textContent = "Kein Server ausgewaehlt.";
+        return;
+      }
+
+      const confirmed = window.confirm("Willst du Nickname und Server-Bild dieses Bots wirklich auf Standard zuruecksetzen?");
+      if (!confirmed) return;
+
+      setError("");
+      setBrandingError("");
+      statusText.textContent = "Premium-Branding wird zurueckgesetzt...";
+      brandingStatusText.textContent = "Premium-Branding wird zurueckgesetzt...";
+      try {
+        const response = await fetch(`${apiBaseUrl}/api/guilds/${guildId}/branding`, {
+          method: "DELETE",
+          headers: getAuthHeaders(),
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+        if (!currentOverview) currentOverview = {};
+        currentOverview.branding = body.branding || null;
+        currentOverview.premium = body.premium || null;
+        renderBranding(body.branding || null, body.premium || null);
+        resetBrandingForm();
+        brandingStatusText.textContent = "Branding auf Standard zurueckgesetzt.";
+        statusText.textContent = "Premium-Branding zurueckgesetzt.";
+      } catch (error) {
+        setError(`Branding-Reset fehlgeschlagen: ${error.message}`);
+        setBrandingError(`Branding-Reset fehlgeschlagen: ${error.message}`);
+        brandingStatusText.textContent = "Branding konnte nicht zurueckgesetzt werden.";
+        statusText.textContent = "Premium-Branding konnte nicht zurueckgesetzt werden.";
+      }
+    }
+
     async function deleteNotification(subscriptionId) {
       const guildId = guildSelect.value;
       const apiBaseUrl = normalizeBaseUrl(apiBaseUrlInput.value || DEFAULT_API_BASE_URL);
@@ -2889,6 +3084,31 @@
     saveJtcButton.addEventListener("click", saveJoinToCreate);
     resetJtcButton.addEventListener("click", resetJtcForm);
     deleteJtcButton.addEventListener("click", deleteJoinToCreate);
+    brandingAvatarInput.addEventListener("change", async () => {
+      const file = brandingAvatarInput.files && brandingAvatarInput.files[0];
+      if (!file) {
+        brandingAvatarData = "";
+        brandingStatusText.textContent = "Bereit.";
+        return;
+      }
+      try {
+        brandingAvatarData = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+          reader.onerror = () => reject(new Error("Datei konnte nicht gelesen werden."));
+          reader.readAsDataURL(file);
+        });
+        setBrandingError("");
+        brandingStatusText.textContent = `${file.name} geladen.`;
+      } catch (error) {
+        brandingAvatarData = "";
+        brandingAvatarInput.value = "";
+        setBrandingError(`Bild konnte nicht geladen werden: ${error.message}`);
+        brandingStatusText.textContent = "Bild konnte nicht geladen werden.";
+      }
+    });
+    saveBrandingButton.addEventListener("click", saveBranding);
+    resetBrandingButton.addEventListener("click", resetBrandingToDefault);
     verificationCaptchaSelect.addEventListener("change", updateVerificationCaptchaState);
     statsMetricSelect.addEventListener("change", () => {
       statsTemplateInput.value = getDefaultStatsTemplate(statsMetricSelect.value);
