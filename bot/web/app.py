@@ -1313,10 +1313,10 @@ def _parse_ticket_panel_category_payload(
         try:
             category_id = int(raw_text)
         except ValueError:
-            return web.json_response({"error": "invalid_category_id"}, status=400)
+            continue
         category = guild.get_channel(category_id)
         if not isinstance(category, discord.CategoryChannel):
-            return web.json_response({"error": "category_not_found"}, status=404)
+            continue
         if category_id not in category_ids:
             category_ids.append(category_id)
 
@@ -1360,13 +1360,13 @@ def _parse_ticket_panel_topic_routes_payload(
 
     for raw_entry in raw_values[:25]:
         if not isinstance(raw_entry, dict):
-            return web.json_response({"error": "invalid_topic_route_entry"}, status=400)
+            continue
 
         topic = str(raw_entry.get("topic", "")).strip()
         if not topic:
             continue
         if topic not in known_topics:
-            return web.json_response({"error": "topic_route_not_in_topic_options"}, status=400)
+            continue
         if topic in seen_topics:
             continue
 
@@ -1380,19 +1380,19 @@ def _parse_ticket_panel_topic_routes_payload(
             try:
                 category_id = int(raw_category_id)
             except ValueError:
-                return web.json_response({"error": "invalid_topic_route_category_id"}, status=400)
+                category_id = None
             category = guild.get_channel(category_id)
             if not isinstance(category, discord.CategoryChannel):
-                return web.json_response({"error": "topic_route_category_not_found"}, status=404)
+                category_id = None
 
         if raw_support_role_id:
             try:
                 support_role_id = int(raw_support_role_id)
             except ValueError:
-                return web.json_response({"error": "invalid_topic_route_support_role_id"}, status=400)
+                support_role_id = None
             role = guild.get_role(support_role_id)
             if role is None:
-                return web.json_response({"error": "topic_route_support_role_not_found"}, status=404)
+                support_role_id = None
 
         routes.append(
             {
