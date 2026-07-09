@@ -615,7 +615,7 @@
                   <select id="welcomeStyleSelect">
                     <option value="rysio_card">Rysio Card</option>
                     <option value="neon_card">Neon Card</option>
-                    <option value="server_logo_card">Server Logo Card (Premium)</option>
+                    <option value="sukru_card">Sükrü Card (Premium)</option>
                   </select>
                 </div>
               </div>
@@ -625,7 +625,7 @@
                 <button id="deleteWelcomeButton" type="button" class="danger-button">Welcome loeschen</button>
               </div>
               <p id="welcomeStatusText" class="meta" style="margin-top:12px;">Bereit.</p>
-              <p id="welcomePremiumHint" class="meta" style="margin-top:6px;">Rysio Card ist Standard. Die Server Logo Card ist nur mit Premium speicherbar.</p>
+              <p id="welcomePremiumHint" class="meta" style="margin-top:6px;">Rysio Card ist Standard. Die Sükrü Card ist nur mit Premium speicherbar.</p>
               <p id="welcomeErrorText" class="error" hidden style="margin-top:8px;"></p>
             </section>
             <section class="card">
@@ -1431,24 +1431,24 @@
     }
 
     function getWelcomeStyleLabel(style) {
-      if (style === "server_logo_card") return "Server Logo Card (Premium)";
+      if (style === "sukru_card") return "Sükrü Card (Premium)";
       if (style === "neon_card") return "Neon Card";
       return "Rysio Card";
     }
 
     function updateWelcomeStyleState() {
       const premiumEnabled = currentOverview?.premium?.welcome_custom_cards_enabled === true;
-      const premiumOption = Array.from(welcomeStyleSelect.options).find((option) => option.value === "server_logo_card");
+      const premiumOption = Array.from(welcomeStyleSelect.options).find((option) => option.value === "sukru_card");
       if (premiumOption) {
         premiumOption.disabled = !premiumEnabled;
       }
-      if (!premiumEnabled && welcomeStyleSelect.value === "server_logo_card") {
-        welcomeStyleSelect.value = currentOverview?.welcome?.welcome_style === "server_logo_card" ? "rysio_card" : (currentOverview?.welcome?.welcome_style || "rysio_card");
+      if (!premiumEnabled && welcomeStyleSelect.value === "sukru_card") {
+        welcomeStyleSelect.value = currentOverview?.welcome?.welcome_style === "sukru_card" ? "rysio_card" : (currentOverview?.welcome?.welcome_style || "rysio_card");
       }
       if (welcomePremiumHint) {
         welcomePremiumHint.textContent = premiumEnabled
-          ? "Premium aktiv: Die Server Logo Card kann fuer diesen Server gespeichert werden."
-          : "Rysio Card ist Standard. Die Server Logo Card ist nur mit Premium speicherbar.";
+          ? "Premium aktiv: Die Sükrü Card kann für diesen Server gespeichert werden."
+          : "Rysio Card ist Standard. Die Sükrü Card ist nur mit Premium speicherbar.";
       }
     }
 
