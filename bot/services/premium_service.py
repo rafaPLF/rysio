@@ -21,6 +21,7 @@ class PremiumService:
             "antispam.advanced",
             "lfg.priority",
             "branding.guild_identity",
+            "welcome.custom_cards",
         }
 
         if feature_key in free_features:

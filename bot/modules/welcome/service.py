@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 WELCOME_STYLE_NEON = "neon_card"
 WELCOME_STYLE_RYSIO = "rysio_card"
+WELCOME_STYLE_SERVER = "server_logo_card"
 RYSIO_ART_PATH = Path(__file__).resolve().parents[3] / "assets" / "welcome" / "rysioohnebg.png"
 
 
@@ -122,6 +123,18 @@ def _load_rysio_art(size: tuple[int, int]) -> Image.Image | None:
         return None
 
 
+async def _load_guild_icon(guild: discord.Guild, size: tuple[int, int]) -> Image.Image | None:
+    if guild.icon is None:
+        return None
+    try:
+        icon_bytes = await guild.icon.replace(size=512).read()
+        image = Image.open(BytesIO(icon_bytes)).convert("RGBA")
+        image.thumbnail(size, Image.Resampling.LANCZOS)
+        return image
+    except (discord.HTTPException, OSError):
+        return None
+
+
 async def build_rysio_welcome_card(member: discord.Member, *, guild_name: str, member_count: int, language: str = "de") -> BytesIO:
     width, height = 1200, 540
     canvas = Image.new("RGBA", (width, height), (13, 19, 30, 255))
@@ -210,13 +223,135 @@ async def build_rysio_welcome_card(member: discord.Member, *, guild_name: str, m
     return output
 
 
+async def build_server_logo_welcome_card(
+    member: discord.Member,
+    *,
+    guild_name: str,
+    member_count: int,
+    language: str = "de",
+) -> BytesIO:
+    width, height = 1200, 540
+    canvas = Image.new("RGBA", (width, height), (10, 15, 24, 255))
+    draw = ImageDraw.Draw(canvas)
+
+    background = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    bg_draw = ImageDraw.Draw(background)
+    bg_draw.ellipse((-140, -120, 540, 520), fill=(0, 173, 239, 130))
+    bg_draw.ellipse((660, -160, 1300, 440), fill=(52, 100, 255, 120))
+    bg_draw.ellipse((180, 260, 1080, 760), fill=(12, 40, 87, 110))
+    background = background.filter(ImageFilter.GaussianBlur(40))
+    canvas.alpha_composite(background)
+
+    draw.rounded_rectangle((78, 72, 1122, 468), radius=54, fill=(16, 22, 34, 234), outline=(92, 149, 255, 78), width=2)
+    draw.rounded_rectangle((112, 106, 530, 434), radius=42, fill=(11, 16, 27, 232))
+    draw.rounded_rectangle((566, 106, 1088, 434), radius=42, fill=(21, 29, 43, 228))
+
+    badge_font = _load_font(24, bold=True)
+    if language.lower().startswith("pl"):
+        badge_text = f"CzÅ‚onek #{member_count}"
+        headline = f"Witamy {member.display_name}"
+        subline = "w Twojej spoÅ‚ecznoÅ›ci"
+    elif language.lower().startswith("en"):
+        badge_text = f"Member #{member_count}"
+        headline = f"Welcome {member.display_name}"
+        subline = "to your community"
+    else:
+        badge_text = f"Mitglied #{member_count}"
+        headline = f"Willkommen {member.display_name}"
+        subline = "in deiner Community"
+
+    draw.rounded_rectangle((450, 84, 750, 126), radius=16, fill=(42, 55, 77, 220))
+    badge_bbox = draw.textbbox((0, 0), badge_text, font=badge_font)
+    badge_width = badge_bbox[2] - badge_bbox[0]
+    draw.text(((width - badge_width) / 2, 92), badge_text, font=badge_font, fill=(241, 246, 255, 255))
+
+    guild_icon = await _load_guild_icon(member.guild, (300, 300))
+    if guild_icon is None:
+        guild_icon = _load_rysio_art((300, 300))
+
+    if guild_icon is not None:
+        glow = Image.new("RGBA", (360, 360), (0, 0, 0, 0))
+        glow_draw = ImageDraw.Draw(glow)
+        glow_draw.ellipse((24, 24, 336, 336), fill=(65, 143, 255, 125))
+        glow = glow.filter(ImageFilter.GaussianBlur(24))
+        canvas.alpha_composite(glow, (126, 92))
+
+        icon_frame = Image.new("RGBA", (320, 320), (0, 0, 0, 0))
+        icon_mask = Image.new("L", (320, 320), 0)
+        ImageDraw.Draw(icon_mask).ellipse((0, 0, 319, 319), fill=255)
+        ImageDraw.Draw(icon_frame).ellipse((0, 0, 319, 319), fill=(8, 13, 21, 255))
+        icon_x = (320 - guild_icon.width) // 2
+        icon_y = (320 - guild_icon.height) // 2
+        icon_frame.alpha_composite(guild_icon, (icon_x, icon_y))
+        border = Image.new("RGBA", (344, 344), (0, 0, 0, 0))
+        border_draw = ImageDraw.Draw(border)
+        border_draw.ellipse((0, 0, 343, 343), fill=(230, 240, 255, 255))
+        border_draw.ellipse((12, 12, 331, 331), fill=(9, 15, 24, 255))
+        border.alpha_composite(icon_frame, (12, 12))
+        canvas.alpha_composite(border, (134, 98))
+    else:
+        placeholder_font = _load_font(38, bold=True)
+        draw.rounded_rectangle((170, 145, 468, 394), radius=34, fill=(32, 46, 68, 255))
+        draw.text((255, 245), "SERVER", font=placeholder_font, fill=(233, 240, 255, 255))
+
+    avatar_bytes = await member.display_avatar.replace(size=256).read()
+    avatar = Image.open(BytesIO(avatar_bytes)).convert("RGBA").resize((138, 138))
+    avatar_mask = Image.new("L", (138, 138), 0)
+    ImageDraw.Draw(avatar_mask).ellipse((0, 0, 137, 137), fill=255)
+    avatar.putalpha(avatar_mask)
+
+    avatar_border = Image.new("RGBA", (158, 158), (0, 0, 0, 0))
+    avatar_border_draw = ImageDraw.Draw(avatar_border)
+    avatar_border_draw.ellipse((0, 0, 157, 157), fill=(240, 246, 255, 255))
+    avatar_border_draw.ellipse((10, 10, 147, 147), fill=(14, 20, 32, 255))
+    avatar_border.alpha_composite(avatar, (10, 10))
+    canvas.alpha_composite(avatar_border, (760, 132))
+
+    accent_font = _load_font(24, bold=True)
+    draw.text((656, 154), "PREMIUM WELCOME", font=accent_font, fill=(119, 183, 255, 255))
+
+    headline_font = _fit_text(draw, headline, max_width=390, start_size=54, bold=True)
+    headline_bbox = draw.textbbox((0, 0), headline, font=headline_font)
+    headline_width = headline_bbox[2] - headline_bbox[0]
+    draw.text((632 + (390 - headline_width) / 2, 244), headline, font=headline_font, fill=(249, 251, 255, 255))
+
+    sub_font = _load_font(28, bold=True)
+    sub_bbox = draw.textbbox((0, 0), subline, font=sub_font)
+    sub_width = sub_bbox[2] - sub_bbox[0]
+    draw.text((632 + (390 - sub_width) / 2, 312), subline, font=sub_font, fill=(182, 209, 255, 255))
+
+    guild_font = _fit_text(draw, guild_name, max_width=390, start_size=36, bold=True)
+    guild_bbox = draw.textbbox((0, 0), guild_name, font=guild_font)
+    guild_width = guild_bbox[2] - guild_bbox[0]
+    draw.text((632 + (390 - guild_width) / 2, 362), guild_name, font=guild_font, fill=(255, 255, 255, 255))
+
+    helper_font = _load_font(22, bold=False)
+    helper_text = member.guild.description or "Individuelle Welcome-Card mit Server-Branding."
+    helper_text = helper_text[:72]
+    helper_bbox = draw.textbbox((0, 0), helper_text, font=helper_font)
+    helper_width = helper_bbox[2] - helper_bbox[0]
+    draw.text((632 + (390 - helper_width) / 2, 408), helper_text, font=helper_font, fill=(157, 176, 210, 255))
+
+    output = BytesIO()
+    canvas.save(output, format="PNG")
+    output.seek(0)
+    return output
+
+
 async def send_welcome_message(bot: discord.Client, member: discord.Member, *, channel: discord.TextChannel, style: str = "rysio_card") -> discord.Message:
     member_count = member.guild.member_count or 0
     language = await bot.guild_config.get_language(  # type: ignore[attr-defined]
         bot.database,
         member.guild.id,
     )
-    if style == WELCOME_STYLE_RYSIO:
+    if style == WELCOME_STYLE_SERVER:
+        image = await build_server_logo_welcome_card(
+            member,
+            guild_name=member.guild.name,
+            member_count=member_count,
+            language=language,
+        )
+    elif style == WELCOME_STYLE_RYSIO:
         image = await build_rysio_welcome_card(
             member,
             guild_name=member.guild.name,

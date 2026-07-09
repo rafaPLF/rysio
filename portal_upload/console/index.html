@@ -596,7 +596,7 @@
           <div class="panel-head">
             <div>
               <h2 class="panel-view-title">Welcome</h2>
-              <p class="muted">Lege fest, in welchem Channel neue Mitglieder begruesst werden. Aktuell kannst du zwischen Neon Card und einer Rysio-Grafik waehlen.</p>
+              <p class="muted">Lege fest, in welchem Channel neue Mitglieder begruesst werden. Neben Neon und Rysio gibt es fuer Premium auch eine servereigene Karte mit eingebautem Server-Logo.</p>
             </div>
             <span class="panel-tag">Join Setup</span>
           </div>
@@ -615,6 +615,7 @@
                   <select id="welcomeStyleSelect">
                     <option value="rysio_card">Rysio Card</option>
                     <option value="neon_card">Neon Card</option>
+                    <option value="server_logo_card">Server Logo Card (Premium)</option>
                   </select>
                 </div>
               </div>
@@ -624,6 +625,7 @@
                 <button id="deleteWelcomeButton" type="button" class="danger-button">Welcome loeschen</button>
               </div>
               <p id="welcomeStatusText" class="meta" style="margin-top:12px;">Bereit.</p>
+              <p id="welcomePremiumHint" class="meta" style="margin-top:6px;">Rysio Card ist Standard. Die Server Logo Card ist nur mit Premium speicherbar.</p>
               <p id="welcomeErrorText" class="error" hidden style="margin-top:8px;"></p>
             </section>
             <section class="card">
@@ -972,6 +974,7 @@
     const verificationErrorText = document.getElementById("verificationErrorText");
     const welcomeChannelSelect = document.getElementById("welcomeChannelSelect");
     const welcomeStyleSelect = document.getElementById("welcomeStyleSelect");
+    const welcomePremiumHint = document.getElementById("welcomePremiumHint");
     const welcomeCurrentCard = document.getElementById("welcomeCurrentCard");
     const saveWelcomeButton = document.getElementById("saveWelcomeButton");
     const previewWelcomeButton = document.getElementById("previewWelcomeButton");
@@ -1422,8 +1425,31 @@
     function resetWelcomeForm() {
       welcomeChannelSelect.value = currentOverview?.welcome?.welcome_channel_id || "";
       welcomeStyleSelect.value = currentOverview?.welcome?.welcome_style || "rysio_card";
+      updateWelcomeStyleState();
       welcomeStatusText.textContent = "Bereit.";
       setWelcomeError("");
+    }
+
+    function getWelcomeStyleLabel(style) {
+      if (style === "server_logo_card") return "Server Logo Card (Premium)";
+      if (style === "neon_card") return "Neon Card";
+      return "Rysio Card";
+    }
+
+    function updateWelcomeStyleState() {
+      const premiumEnabled = currentOverview?.premium?.welcome_custom_cards_enabled === true;
+      const premiumOption = Array.from(welcomeStyleSelect.options).find((option) => option.value === "server_logo_card");
+      if (premiumOption) {
+        premiumOption.disabled = !premiumEnabled;
+      }
+      if (!premiumEnabled && welcomeStyleSelect.value === "server_logo_card") {
+        welcomeStyleSelect.value = currentOverview?.welcome?.welcome_style === "server_logo_card" ? "rysio_card" : (currentOverview?.welcome?.welcome_style || "rysio_card");
+      }
+      if (welcomePremiumHint) {
+        welcomePremiumHint.textContent = premiumEnabled
+          ? "Premium aktiv: Die Server Logo Card kann fuer diesen Server gespeichert werden."
+          : "Rysio Card ist Standard. Die Server Logo Card ist nur mit Premium speicherbar.";
+      }
     }
 
     function resetJtcForm() {
@@ -1519,7 +1545,7 @@
           </div>
           <div class="panel-meta">
             <div>Channel: <strong>#${escapeHtml(welcome.welcome_channel_name || "Unbekannt")}</strong></div>
-            <div>Style: <strong>${escapeHtml(welcome.welcome_style || "rysio_card")}</strong></div>
+            <div>Style: <strong>${escapeHtml(getWelcomeStyleLabel(welcome.welcome_style || "rysio_card"))}</strong></div>
             <div>Join-Erkennung: <strong>${membersIntentEnabled ? "bereit" : "Members-Intent aus"}</strong></div>
           </div>
         </article>
@@ -2591,6 +2617,7 @@
         if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
         await loadOverview();
         await loadWelcomeSettings();
+        updateWelcomeStyleState();
         welcomeStatusText.textContent = "Welcome gespeichert.";
         statusText.textContent = "Welcome gespeichert.";
       } catch (error) {
@@ -2627,6 +2654,7 @@
         }
         renderWelcome(body.welcome || null, Boolean(currentOverview?.members_intent_enabled));
         resetWelcomeForm();
+        updateWelcomeStyleState();
         welcomeStatusText.textContent = "Welcome geloescht.";
         statusText.textContent = "Welcome geloescht.";
       } catch (error) {

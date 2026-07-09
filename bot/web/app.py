@@ -23,7 +23,7 @@ from bot.modules.stats.service import StatsService
 from bot.modules.notifications.service import NotificationService
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
 from bot.modules.verification.views import VerificationView
-from bot.modules.welcome.service import send_welcome_message
+from bot.modules.welcome.service import WELCOME_STYLE_SERVER, send_welcome_message
 from bot.utils.access import has_owner_access, has_owner_bypass
 from bot.web.oauth import (
     build_callback_redirect,
@@ -757,6 +757,7 @@ async def get_guild_overview(request: web.Request) -> web.Response:
         "premium": {
             "plan": plan,
             "branding_enabled": bool(bot.premium.has_feature(plan, "branding.guild_identity")),  # type: ignore[attr-defined]
+            "welcome_custom_cards_enabled": bool(bot.premium.has_feature(plan, "welcome.custom_cards")),  # type: ignore[attr-defined]
         },
         "branding": _serialize_guild_branding(bot, guild),
         "settings": {
@@ -1133,7 +1134,7 @@ async def save_welcome_settings(request: web.Request) -> web.Response:
 
     channel_id_raw = str(payload.get("welcome_channel_id", "")).strip()
     style = str(payload.get("welcome_style", "rysio_card")).strip() or "rysio_card"
-    if style not in {"neon_card", "rysio_card"}:
+    if style not in {"neon_card", "rysio_card", WELCOME_STYLE_SERVER}:
         return web.json_response({"error": "unsupported_welcome_style"}, status=400)
     if not channel_id_raw:
         return web.json_response({"error": "missing_welcome_channel_id"}, status=400)
@@ -1148,6 +1149,12 @@ async def save_welcome_settings(request: web.Request) -> web.Response:
         return web.json_response({"error": "welcome_channel_not_found"}, status=404)
 
     bot = request.app["bot"]
+    async with bot.database.session() as session:
+        premium_repo = PremiumRepository(session)
+        plan = await premium_repo.get_active_plan(guild.id)
+    if style == WELCOME_STYLE_SERVER and not bot.premium.has_feature(plan, "welcome.custom_cards"):  # type: ignore[attr-defined]
+        return _forbidden("premium_required")
+
     bot_member = guild.me or guild.get_member(bot.user.id)
     if bot_member is None:
         return web.json_response({"error": "bot_member_missing"}, status=500)
