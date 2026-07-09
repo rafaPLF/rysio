@@ -10,8 +10,9 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 WELCOME_STYLE_NEON = "neon_card"
 WELCOME_STYLE_RYSIO = "rysio_card"
 WELCOME_STYLE_SUKRU = "sukru_card"
-RYSIO_ART_PATH = Path(__file__).resolve().parents[3] / "assets" / "welcome" / "rysioohnebg.png"
-SUKRU_ART_PATH = Path(__file__).resolve().parents[3] / "assets" / "welcome" / "sukru_logo.png"
+ASSET_ROOT = Path(__file__).resolve().parents[2] / "assets" / "welcome"
+RYSIO_ART_PATH = ASSET_ROOT / "rysioohnebg.png"
+SUKRU_ART_PATH = ASSET_ROOT / "sukru_logo.png"
 
 
 def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -57,11 +58,22 @@ def _load_rysio_art(size: tuple[int, int]) -> Image.Image | None:
         return None
 
 
+def _trim_transparent_edges(image: Image.Image) -> Image.Image:
+    if image.mode != "RGBA":
+        image = image.convert("RGBA")
+    alpha = image.getchannel("A")
+    bbox = alpha.getbbox()
+    if bbox is None:
+        return image
+    return image.crop(bbox)
+
+
 def _load_sukru_art(size: tuple[int, int]) -> Image.Image | None:
     if not SUKRU_ART_PATH.exists():
         return None
     try:
         image = Image.open(SUKRU_ART_PATH).convert("RGBA")
+        image = _trim_transparent_edges(image)
         image.thumbnail(size, Image.Resampling.LANCZOS)
         return image
     except OSError:
@@ -327,7 +339,7 @@ async def build_sukru_welcome_card(
     canvas.alpha_composite(avatar_border, (820, 142))
 
     accent_font = _load_font(22, bold=True)
-    accent_text = "SUKRU CARD · PREMIUM"
+    accent_text = "SUKRU CARD"
     accent_bbox = draw.textbbox((0, 0), accent_text, font=accent_font)
     accent_width = accent_bbox[2] - accent_bbox[0]
     draw.text((590 + (430 - accent_width) / 2, 130), accent_text, font=accent_font, fill=(255, 187, 84, 255))
