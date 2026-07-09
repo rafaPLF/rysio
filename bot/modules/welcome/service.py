@@ -336,28 +336,30 @@ async def build_sukru_welcome_card(
     avatar_border_draw.ellipse((0, 0, 143, 143), fill=(255, 245, 224, 255))
     avatar_border_draw.ellipse((10, 10, 133, 133), fill=(31, 20, 13, 255))
     avatar_border.alpha_composite(avatar, (10, 10))
-    canvas.alpha_composite(avatar_border, (820, 142))
+    right_panel_center_x = (552 + 1088) // 2
+    avatar_left = right_panel_center_x - (144 // 2)
+    canvas.alpha_composite(avatar_border, (avatar_left, 144))
 
     accent_font = _load_font(22, bold=True)
     accent_text = "SUKRU CARD"
     accent_bbox = draw.textbbox((0, 0), accent_text, font=accent_font)
     accent_width = accent_bbox[2] - accent_bbox[0]
-    draw.text((590 + (430 - accent_width) / 2, 130), accent_text, font=accent_font, fill=(255, 187, 84, 255))
+    draw.text((590 + (430 - accent_width) / 2, 126), accent_text, font=accent_font, fill=(255, 187, 84, 255))
 
     headline_font = _fit_text(draw, headline, max_width=430, start_size=52, bold=True)
     headline_bbox = draw.textbbox((0, 0), headline, font=headline_font)
     headline_width = headline_bbox[2] - headline_bbox[0]
-    draw.text((590 + (430 - headline_width) / 2, 230), headline, font=headline_font, fill=(255, 249, 241, 255))
+    draw.text((590 + (430 - headline_width) / 2, 286), headline, font=headline_font, fill=(255, 249, 241, 255))
 
     sub_font = _load_font(25, bold=True)
     sub_bbox = draw.textbbox((0, 0), subline, font=sub_font)
     sub_width = sub_bbox[2] - sub_bbox[0]
-    draw.text((590 + (430 - sub_width) / 2, 294), subline, font=sub_font, fill=(245, 204, 127, 255))
+    draw.text((590 + (430 - sub_width) / 2, 346), subline, font=sub_font, fill=(245, 204, 127, 255))
 
     guild_font = _fit_text(draw, guild_name, max_width=430, start_size=50, bold=True)
     guild_bbox = draw.textbbox((0, 0), guild_name, font=guild_font)
     guild_width = guild_bbox[2] - guild_bbox[0]
-    draw.text((590 + (430 - guild_width) / 2, 346), guild_name, font=guild_font, fill=(255, 255, 255, 255))
+    draw.text((590 + (430 - guild_width) / 2, 390), guild_name, font=guild_font, fill=(255, 255, 255, 255))
 
     output = BytesIO()
     canvas.save(output, format="PNG")
