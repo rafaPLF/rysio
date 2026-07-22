@@ -36,24 +36,43 @@ class SetupMessageService:
             inline=False,
         )
         embed.add_field(
-            name=bot.localization.translate("rysio.next_steps_field_title", language=language),  # type: ignore[attr-defined]
-            value=bot.localization.translate("rysio.next_steps_field_value", language=language),  # type: ignore[attr-defined]
+            name=bot.localization.translate("rysio.website_field_title", language=language),  # type: ignore[attr-defined]
+            value=bot.localization.translate("rysio.website_field_value", language=language),  # type: ignore[attr-defined]
             inline=False,
         )
         await channel.send(embed=embed, view=RysioInfoView())
 
     async def send_join_prompt(self, bot: discord.Client, guild: discord.Guild, channel: discord.abc.Messageable) -> None:
-        from bot.modules.rysio.cog import RysioInfoView
-
         language = await bot.guild_config.get_language(bot.database, guild.id)  # type: ignore[attr-defined]
         embed = discord.Embed(
             title=bot.localization.translate("rysio.join_title", language=language),  # type: ignore[attr-defined]
-            description=bot.localization.translate("rysio.join_description", language=language),  # type: ignore[attr-defined]
-            color=discord.Color.green(),
+            description=bot.localization.translate(  # type: ignore[attr-defined]
+                "rysio.join_description",
+                language=language,
+                guild_name=guild.name,
+            ),
+            color=discord.Color.from_rgb(75, 133, 255),
         )
+        if bot.user is not None:
+            embed.set_thumbnail(url=bot.user.display_avatar.url)
         embed.add_field(
             name=bot.localization.translate("rysio.join_field_title", language=language),  # type: ignore[attr-defined]
             value=bot.localization.translate("rysio.join_field_value", language=language),  # type: ignore[attr-defined]
             inline=False,
         )
-        await channel.send(embed=embed, view=RysioInfoView())
+        embed.add_field(
+            name=bot.localization.translate("rysio.console_field_title", language=language),  # type: ignore[attr-defined]
+            value="[console.rysio.app](https://console.rysio.app)",
+            inline=False,
+        )
+        embed.set_footer(text=bot.localization.translate("rysio.join_footer", language=language))  # type: ignore[attr-defined]
+
+        view = discord.ui.View()
+        view.add_item(
+            discord.ui.Button(
+                label=bot.localization.translate("rysio.console_button", language=language),  # type: ignore[attr-defined]
+                style=discord.ButtonStyle.link,
+                url="https://console.rysio.app",
+            )
+        )
+        await channel.send(embed=embed, view=view)

@@ -367,7 +367,6 @@
             <button class="nav-button" type="button" data-nav-view="branding"><span>Branding</span><span>Premium</span></button>
             <button class="nav-button" type="button" data-nav-view="tickets"><span>Tickets</span><span>Support</span></button>
             <button class="nav-button" type="button" data-nav-view="logs"><span>Logs</span><span>Audit</span></button>
-            <button class="nav-button hidden" type="button" data-nav-view="admin" id="adminNavButton"><span>Admin</span><span>Owner</span></button>
             <button class="nav-button" type="button" data-nav-view="connection"><span>Verbindung</span><span>API</span></button>
           </div>
         </section>
@@ -812,29 +811,6 @@
           <p id="errorText" class="error" hidden style="margin-top:8px;"></p>
           <section id="entries" class="entry-list" style="margin-top:16px;"><div class="empty">Noch keine Daten geladen.</div></section>
         </section>
-        <section class="card panel-view hidden" data-panel-view="admin">
-          <div class="panel-head">
-            <div>
-              <h2 class="panel-view-title">Admin</h2>
-              <p class="muted">Owner-Uebersicht fuer alle Bot-Server mit Owner-Info und direkter Premium-Umschaltung.</p>
-            </div>
-            <span class="panel-tag">Owner Only</span>
-          </div>
-          <section class="card">
-            <h3>Bot-Server auswaehlen</h3>
-            <div class="stack">
-              <div>
-                <label for="adminGuildSelect">Admin Server</label>
-                <select id="adminGuildSelect">
-                  <option value="">Server auswaehlen</option>
-                </select>
-              </div>
-            </div>
-            <div id="adminGuildDetail" class="panel-list" style="margin-top:16px;">
-              <div class="empty">Waehle oben einen Bot-Server aus.</div>
-            </div>
-          </section>
-        </section>
         <section class="card panel-view hidden" data-panel-view="connection">
           <div class="panel-head">
             <div>
@@ -919,7 +895,6 @@
     const headerGuildMeta = document.getElementById("headerGuildMeta");
     const changeGuildButton = document.getElementById("changeGuildButton");
     const headerLogoutButton = document.getElementById("headerLogoutButton");
-    const adminNavButton = document.getElementById("adminNavButton");
     const siteNoticeOverlay = document.getElementById("siteNoticeOverlay");
     const siteNoticeConfirm = document.getElementById("siteNoticeConfirm");
     const siteNoticeClose = document.getElementById("siteNoticeClose");
@@ -997,8 +972,6 @@
     const resetBrandingButton = document.getElementById("resetBrandingButton");
     const brandingStatusText = document.getElementById("brandingStatusText");
     const brandingErrorText = document.getElementById("brandingErrorText");
-    const adminGuildSelect = document.getElementById("adminGuildSelect");
-    const adminGuildDetail = document.getElementById("adminGuildDetail");
 
     let sessionToken = "";
     let preferredGuildId = "";
@@ -1007,9 +980,6 @@
     let currentPanelView = "overview";
     let editingPanelId = null;
     let editingNotificationId = null;
-    let ownerPanelEnabled = false;
-    let adminGuilds = [];
-    let selectedAdminGuildId = "";
     let brandingAvatarData = "";
 
     const STAT_DEFAULT_TEMPLATES = {
@@ -1094,13 +1064,6 @@
       return parsed.toLocaleString("de-DE");
     }
 
-    function syncOwnerNavigation() {
-      adminNavButton.classList.toggle("hidden", !ownerPanelEnabled);
-      if (!ownerPanelEnabled && currentPanelView === "admin") {
-        setActivePanelView("overview");
-      }
-    }
-
     function setActivePanelView(view) {
       currentPanelView = view || "overview";
       for (const button of panelViewButtons) {
@@ -1129,9 +1092,6 @@
         } else {
           loadJoinToCreateSettings();
         }
-      }
-      if (currentPanelView === "admin" && ownerPanelEnabled) {
-        loadAdminGuilds();
       }
     }
 
@@ -1178,7 +1138,7 @@
         ticketTopicsInput.value = saved.ticketTopics || "";
         sessionToken = saved.sessionToken || "";
         preferredGuildId = saved.selectedGuildId || "";
-        currentPanelView = saved.panelView || "overview";
+        currentPanelView = saved.panelView && saved.panelView !== "admin" ? saved.panelView : "overview";
       } catch {}
     }
 
@@ -1627,9 +1587,6 @@
     function renderSession(session) {
       currentSession = session;
       if (!session) {
-        ownerPanelEnabled = false;
-        adminGuilds = [];
-        syncOwnerNavigation();
         sessionUserText.textContent = "Noch nicht eingeloggt.";
         sessionGuildCountText.textContent = "0 verwaltbare Server von Discord geladen.";
         headerUserName.textContent = "Nicht eingeloggt";
@@ -1639,8 +1596,6 @@
         updateGateState();
         return;
       }
-      ownerPanelEnabled = Boolean(session.is_owner);
-      syncOwnerNavigation();
       const username = session.user?.global_name || session.user?.username || "Discord User";
       sessionUserText.textContent = `Eingeloggt als ${username}.`;
       sessionGuildCountText.textContent = `${session.guilds.length} verwaltbare Server von Discord geladen.`;
@@ -1649,97 +1604,6 @@
       setAvatarImage(headerUserAvatar, getDiscordAvatarUrl(session.user), `${username} Avatar`);
       populateGuildSelect(session.guilds);
       updateGateState();
-      if (ownerPanelEnabled) {
-        loadAdminGuilds();
-      }
-    }
-
-    function renderSelectedAdminGuild() {
-      if (!ownerPanelEnabled) {
-        adminGuildDetail.innerHTML = '<div class="empty">Nur fuer den Bot-Owner sichtbar.</div>';
-        return;
-      }
-      const guildId = selectedAdminGuildId || adminGuildSelect.value || "";
-      if (!guildId) {
-        adminGuildDetail.innerHTML = '<div class="empty">Waehle oben einen Bot-Server aus.</div>';
-        return;
-      }
-      const guild = adminGuilds.find((entry) => String(entry.id) === String(guildId));
-      if (!guild) {
-        adminGuildDetail.innerHTML = '<div class="empty">Fuer diesen Server wurden keine Admin-Daten gefunden.</div>';
-        return;
-      }
-      const featureTags = [
-        guild.features?.tickets ? "Tickets" : null,
-        guild.features?.verification ? "Verification" : null,
-        guild.features?.welcome ? "Welcome" : null,
-        guild.features?.join_to_create ? "Join to Create" : null,
-        guild.features?.notifications ? "Notifications" : null,
-        guild.features?.logs ? "Logs" : null,
-      ].filter(Boolean);
-      const lastActivity = guild.last_activity
-        ? `${escapeHtml(guild.last_activity.event_type || "event")} | ${escapeHtml(guild.last_activity.summary || "-")}`
-        : "Noch keine letzte Aktivitaet gespeichert.";
-      adminGuildDetail.innerHTML = `
-        <article class="panel-card">
-          <div class="panel-head">
-            <div>
-              <strong>${escapeHtml(guild.name)}</strong>
-              <p class="muted small">Owner: ${escapeHtml(guild.owner_name)} | ${escapeHtml(guild.member_count ?? "-")} Member | ${escapeHtml(guild.counts?.notifications ?? 0)} Notifications</p>
-            </div>
-            <span class="panel-tag">${escapeHtml(getPremiumLabel(guild.plan))}</span>
-          </div>
-          <div class="panel-meta">
-            <div>Guild ID: <code>${escapeHtml(guild.id)}</code></div>
-            <div>Owner ID: <code>${escapeHtml(guild.owner_id)}</code></div>
-            <div>Panels: <strong>${escapeHtml(guild.counts?.ticket_panels ?? 0)} / ${escapeHtml(guild.limits?.ticket_panels ?? "-")}</strong></div>
-            <div>Offene Tickets: <strong>${escapeHtml(guild.counts?.open_tickets ?? 0)}</strong></div>
-            <div>Welcome: <strong>${guild.features?.welcome ? "an" : "aus"}</strong></div>
-            <div>Verification: <strong>${guild.features?.verification ? "an" : "aus"}</strong></div>
-            <div>Owner-Bypass: <strong>${guild.owner_bypass_enabled ? "aktiv" : "aus"}</strong></div>
-            <div>Mod-Rollen: <strong>${escapeHtml(guild.counts?.mod_roles ?? 0)}</strong></div>
-            <div>Ticket-Limit/User: <strong>${escapeHtml(guild.limits?.open_tickets_per_user ?? "-")}</strong></div>
-            <div>DB aktualisiert: <strong>${escapeHtml(formatDateTime(guild.db_updated_at) || "-")}</strong></div>
-          </div>
-          <div class="panel-meta" style="margin-top:12px;">
-            <div>Features: <strong>${featureTags.length ? escapeHtml(featureTags.join(" | ")) : "Keine aktiv"}</strong></div>
-            <div>Letzte Aktivitaet: <strong>${lastActivity}</strong></div>
-          </div>
-          <div class="button-row" style="margin-top:14px;">
-            <button type="button" data-admin-plan="premium" data-admin-guild-id="${escapeHtml(guild.id)}">Premium</button>
-            <button type="button" class="ghost" data-admin-plan="free" data-admin-guild-id="${escapeHtml(guild.id)}">Free</button>
-          </div>
-        </article>
-      `;
-
-      for (const button of adminGuildDetail.querySelectorAll("[data-admin-plan]")) {
-        button.addEventListener("click", async () => {
-          await updateAdminGuildPlan(
-            button.getAttribute("data-admin-guild-id"),
-            button.getAttribute("data-admin-plan"),
-          );
-        });
-      }
-    }
-
-    function renderAdminGuilds(guilds) {
-      adminGuilds = guilds || [];
-      adminGuildSelect.innerHTML = '<option value="">Server auswaehlen</option>';
-      if (!adminGuilds.length) {
-        adminGuildDetail.innerHTML = '<div class="empty">Noch keine Bot-Server fuer den Adminbereich gefunden.</div>';
-        return;
-      }
-      for (const guild of adminGuilds) {
-        const option = document.createElement("option");
-        option.value = String(guild.id);
-        option.textContent = guild.name;
-        adminGuildSelect.appendChild(option);
-      }
-      const preferred = selectedAdminGuildId || guildSelect.value || preferredGuildId || String(adminGuilds[0].id);
-      const exists = adminGuilds.some((entry) => String(entry.id) === String(preferred));
-      adminGuildSelect.value = exists ? String(preferred) : String(adminGuilds[0].id);
-      selectedAdminGuildId = adminGuildSelect.value;
-      renderSelectedAdminGuild();
     }
 
     function renderNotifications(subscriptions) {
@@ -2169,47 +2033,6 @@
       }
     }
 
-    async function loadAdminGuilds() {
-      if (!ownerPanelEnabled) return;
-      const apiBaseUrl = normalizeBaseUrl(apiBaseUrlInput.value || DEFAULT_API_BASE_URL);
-      try {
-        const response = await fetch(`${apiBaseUrl}/api/admin/guilds`, {
-          headers: getAuthHeaders(),
-        });
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-        ownerPanelEnabled = !!payload.guilds;
-        renderAdminGuilds(payload.guilds || []);
-      } catch (error) {
-        adminGuildSelect.innerHTML = '<option value="">Server auswaehlen</option>';
-        adminGuildDetail.innerHTML = `<div class="empty">Admin-Fehler: ${escapeHtml(error.message)}</div>`;
-      }
-    }
-
-    async function updateAdminGuildPlan(guildId, plan) {
-      if (!ownerPanelEnabled || !guildId || !plan) return;
-      const apiBaseUrl = normalizeBaseUrl(apiBaseUrlInput.value || DEFAULT_API_BASE_URL);
-      setError("");
-      statusText.textContent = `Premium-Status fuer Server ${guildId} wird aktualisiert...`;
-      try {
-        const response = await fetch(`${apiBaseUrl}/api/admin/guilds/${guildId}/premium`, {
-          method: "PUT",
-          headers: {
-            ...getAuthHeaders(),
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ plan }),
-        });
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-        statusText.textContent = `${payload.guild.name} ist jetzt auf ${getPremiumLabel(payload.guild.plan)} gesetzt.`;
-        await loadAdminGuilds();
-      } catch (error) {
-        setError(`Premium-Update fehlgeschlagen: ${error.message}`);
-        statusText.textContent = "Premium-Update fehlgeschlagen.";
-      }
-    }
-
     function readHashState() {
       const fragment = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : "";
       const params = new URLSearchParams(fragment);
@@ -2218,6 +2041,12 @@
       if (token) {
         sessionToken = token;
         saveState();
+        const returnPath = sessionStorage.getItem("rysio-oauth-return");
+        if (returnPath && returnPath.startsWith("/admin")) {
+          sessionStorage.removeItem("rysio-oauth-return");
+          window.location.replace(returnPath);
+          return;
+        }
       }
       if (oauthError) setOauthError(`Discord Login Fehler: ${oauthError}`);
       if (fragment) history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -3153,10 +2982,6 @@
       currentOverview = null;
       currentSession = null;
       currentPanelView = "overview";
-      ownerPanelEnabled = false;
-      adminGuilds = [];
-      selectedAdminGuildId = "";
-      syncOwnerNavigation();
       renderSession(null);
       guildSelect.value = "";
       selectedGuildIdText.textContent = "-";
@@ -3168,8 +2993,6 @@
       jtcCurrentCard.innerHTML = '<div class="empty">Discord-Session getrennt.</div>';
       ticketPanelsList.innerHTML = '<div class="empty">Discord-Session getrennt.</div>';
       activeTicketsList.innerHTML = '<div class="empty">Discord-Session getrennt.</div>';
-      adminGuildSelect.innerHTML = '<option value="">Server auswaehlen</option>';
-      adminGuildDetail.innerHTML = '<div class="empty">Discord-Session getrennt.</div>';
       statsCountStat.textContent = "0";
       notificationCountStat.textContent = "0";
       ticketPanelCountStat.textContent = "0";
@@ -3190,7 +3013,6 @@
       preferredGuildId = "";
       currentOverview = null;
       currentPanelView = "overview";
-      selectedAdminGuildId = "";
       selectedGuildIdText.textContent = "-";
       selectedGuildNameText.textContent = "Noch kein Server ausgewaehlt.";
       statsList.innerHTML = '<div class="empty">Waehle zuerst einen Server aus.</div>';
@@ -3229,11 +3051,6 @@
       saveState();
       updateGateState();
     });
-    adminGuildSelect.addEventListener("change", () => {
-      selectedAdminGuildId = adminGuildSelect.value || "";
-      renderSelectedAdminGuild();
-    });
-
     function hideSiteNotice() {
       siteNoticeOverlay.classList.add("hidden");
       document.body.classList.remove("notice-open");
