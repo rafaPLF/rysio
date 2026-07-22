@@ -191,10 +191,14 @@
     .history-item span { display: block; color: var(--muted); font-size: 11px; margin-top: 4px; }
     .restriction-control { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
     .restriction-active { border-color: rgba(255, 133, 133, 0.45); box-shadow: inset 0 0 0 1px rgba(255, 133, 133, 0.08); }
+    .maintenance-active { border-color: rgba(255, 133, 133, 0.5); box-shadow: inset 0 0 0 1px rgba(255, 133, 133, 0.08); }
+    .feature-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+    .feature-toggle { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 14px; background: rgba(35, 42, 51, 0.68); cursor: pointer; }
+    .feature-toggle input { width: 18px; height: 18px; margin: 0; }
 
     @media (max-width: 800px) {
       .server-layout, .metrics, .health-grid, .resource-grid, .monitor-grid, .filter-grid, .split-grid, .form-grid { grid-template-columns: 1fr; }
-      .server-meta { grid-template-columns: 1fr; }
+      .server-meta, .feature-grid { grid-template-columns: 1fr; }
       .page { width: min(100% - 18px, 1240px); margin-top: 9px; }
       .topbar, .card { border-radius: 18px; }
       .gate { margin-top: 32px; }
@@ -246,6 +250,24 @@
       <section class="metrics">
         <article class="metric"><span>Bot-Server</span><strong id="guildCount">0</strong></article>
         <article class="metric"><span>Premium</span><strong id="premiumCount">0</strong></article>
+      </section>
+
+      <section class="card" id="maintenanceCard">
+        <div class="server-head">
+          <div>
+            <h2>Globaler Wartungsmodus</h2>
+            <p class="muted">Stoppt Kunden-Commands, bestehende Discord-Panels, Automationen und Ã„nderungen in der Console. Dein Owner-Zugriff bleibt aktiv.</p>
+          </div>
+          <span class="plan-tag" id="maintenanceBadge">Wird geladen</span>
+        </div>
+        <label class="feature-toggle" style="margin-top:16px; max-width:340px;">
+          <input id="maintenanceToggle" type="checkbox">
+          <strong>Wartungsmodus aktiv</strong>
+        </label>
+        <label for="maintenanceMessage" style="margin-top:14px;">Hinweis fÃ¼r Nutzer</label>
+        <textarea id="maintenanceMessage" maxlength="1000" placeholder="Rysio wird gerade gewartet. Bitte versuche es spÃ¤ter erneut."></textarea>
+        <button type="button" id="saveMaintenance" style="margin-top:12px; width:auto; min-width:190px;">Wartungsmodus speichern</button>
+        <p class="status" id="maintenanceStatus">Bereit.</p>
       </section>
 
       <section class="card">
@@ -379,9 +401,28 @@
     const announcementStatus = document.getElementById("announcementStatus");
     const announcementHistory = document.getElementById("announcementHistory");
     const globalAuditLog = document.getElementById("globalAuditLog");
+    const maintenanceCard = document.getElementById("maintenanceCard");
+    const maintenanceBadge = document.getElementById("maintenanceBadge");
+    const maintenanceToggle = document.getElementById("maintenanceToggle");
+    const maintenanceMessage = document.getElementById("maintenanceMessage");
+    const saveMaintenance = document.getElementById("saveMaintenance");
+    const maintenanceStatus = document.getElementById("maintenanceStatus");
 
     let sessionToken = "";
     let adminGuilds = [];
+    const featureLabels = {
+      tickets: "Tickets",
+      verification: "Verification",
+      welcome: "Welcome",
+      join_to_create: "Join to Create",
+      notifications: "Notifications",
+      stats: "Stats",
+      moderation: "Moderation",
+      reaction_roles: "Reaction Roles",
+      autoroles: "Autoroles",
+      antispam: "Anti-Spam",
+      logs: "Logs",
+    };
 
     function escapeHtml(value) {
       return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -488,8 +529,46 @@
 
     async function loadAdminDashboard() {
       refreshButton.disabled = true;
-      await Promise.all([loadAdminGuilds(), loadSystemStatus(), loadErrors(), loadActivity(), loadAnnouncements(), loadGlobalAuditLog()]);
+      await Promise.all([loadAdminGuilds(), loadMaintenance(), loadSystemStatus(), loadErrors(), loadActivity(), loadAnnouncements(), loadGlobalAuditLog()]);
       refreshButton.disabled = false;
+    }
+
+    async function loadMaintenance() {
+      try {
+        const payload = await fetchJson(`${API_BASE_URL}/api/admin/maintenance`, { headers: authHeaders() });
+        maintenanceToggle.checked = Boolean(payload.active);
+        maintenanceMessage.value = payload.message || "";
+        maintenanceBadge.textContent = payload.active ? "Aktiv" : "Inaktiv";
+        maintenanceCard.classList.toggle("maintenance-active", Boolean(payload.active));
+        maintenanceStatus.textContent = payload.active ? "Wartungsmodus ist aktiv." : "Rysio ist normal erreichbar.";
+      } catch (error) {
+        maintenanceBadge.textContent = "Fehler";
+        maintenanceStatus.textContent = `Wartungsstatus konnte nicht geladen werden: ${error.message}`;
+      }
+    }
+
+    async function updateMaintenance() {
+      const active = maintenanceToggle.checked;
+      const message = maintenanceMessage.value.trim();
+      if (active && !message) {
+        maintenanceStatus.textContent = "Bitte hinterlege einen Hinweis fuer die Nutzer.";
+        return;
+      }
+      if (active && !window.confirm("Wartungsmodus wirklich aktivieren? Kunden-Commands und Automationen werden sofort angehalten.")) return;
+      saveMaintenance.disabled = true;
+      maintenanceStatus.textContent = "Wartungsmodus wird gespeichert...";
+      try {
+        await fetchJson(`${API_BASE_URL}/api/admin/maintenance`, {
+          method: "PUT",
+          headers: { ...authHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({ active, message }),
+        });
+        await Promise.all([loadMaintenance(), loadGlobalAuditLog()]);
+      } catch (error) {
+        maintenanceStatus.textContent = `Wartungsmodus konnte nicht gespeichert werden: ${error.message}`;
+      } finally {
+        saveMaintenance.disabled = false;
+      }
     }
 
     async function loadAdminGuilds() {
@@ -654,7 +733,8 @@
       const query = guildSearch.value.trim().toLowerCase();
       return adminGuilds.filter((guild) => {
         const haystack = [guild.name, guild.id, guild.owner_name, guild.owner_id].join(" ").toLowerCase();
-        const hasIssues = guild.restriction?.active || !guild.bot_state?.available || !guild.bot_state?.bot_member_present || !guild.bot_state?.permissions_ok;
+        const hasDisabledFeatures = Object.values(guild.feature_controls || {}).some((enabled) => !enabled);
+        const hasIssues = guild.restriction?.active || hasDisabledFeatures || !guild.bot_state?.available || !guild.bot_state?.bot_member_present || !guild.bot_state?.permissions_ok;
         if (query && !haystack.includes(query)) return false;
         if (planFilter.value !== "all" && guild.plan !== planFilter.value) return false;
         if (healthFilter.value === "issues" && !hasIssues) return false;
@@ -689,6 +769,12 @@
       const permissionProblems = missingPermissions.length
         ? `<ul class="problem-list">${missingPermissions.map((permission) => `<li>${escapeHtml(permission)}</li>`).join("")}</ul>`
         : '<strong style="color:var(--green);">Alle benötigten Berechtigungen vorhanden</strong>';
+      const featureControls = guild.feature_controls || {};
+      const featureSwitches = Object.entries(featureLabels).map(([key, label]) => `
+        <label class="feature-toggle">
+          <input type="checkbox" data-feature-key="${key}" ${featureControls[key] !== false ? "checked" : ""}>
+          <span><strong>${escapeHtml(label)}</strong><br><small class="muted">${featureControls[key] !== false ? "Aktiv" : "Deaktiviert"}</small></span>
+        </label>`).join("");
       guildDetail.innerHTML = `
         <article class="server-card ${guild.restriction?.active ? "restriction-active" : ""}">
           <div class="server-head">
@@ -725,6 +811,12 @@
             </div>
           </div>
           <div class="restriction-control">
+            <h3>Feature-Schalter</h3>
+            <p class="muted small" style="margin-top:5px;">Deaktivierte Features stoppen Commands, Discord-Panels und zugehoerige Automationen auf diesem Server.</p>
+            <div class="feature-grid">${featureSwitches}</div>
+            <p class="status" id="featureStatus">Aenderungen werden sofort uebernommen.</p>
+          </div>
+          <div class="restriction-control">
             <h3>Server-Zugriff</h3>
             <p class="muted small" style="margin-top:5px;">Eine Sperre stoppt Commands, Buttons, automatische Features und den Kunden-Zugriff in der Console.</p>
             <label for="restrictionReason" style="margin-top:14px;">Grund</label>
@@ -748,9 +840,39 @@
       for (const button of guildDetail.querySelectorAll("[data-plan]")) {
         button.addEventListener("click", () => updatePremium(guild.id, button.dataset.plan));
       }
+      for (const input of guildDetail.querySelectorAll("[data-feature-key]")) {
+        input.addEventListener("change", () => updateGuildFeature(guild.id, input.dataset.featureKey, input.checked, input));
+      }
       document.getElementById("restrictGuild").addEventListener("click", () => updateRestriction(guild.id, true));
       document.getElementById("reactivateGuild").addEventListener("click", () => updateRestriction(guild.id, false));
       loadGuildHistory(guild.id);
+    }
+
+    async function updateGuildFeature(guildId, featureKey, enabled, input) {
+      const featureStatus = document.getElementById("featureStatus");
+      input.disabled = true;
+      if (featureStatus) featureStatus.textContent = `${featureLabels[featureKey] || featureKey} wird aktualisiert...`;
+      try {
+        await fetchJson(`${API_BASE_URL}/api/admin/guilds/${guildId}/features/${featureKey}`, {
+          method: "PUT",
+          headers: { ...authHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled }),
+        });
+        const guild = adminGuilds.find((entry) => String(entry.id) === String(guildId));
+        if (guild) {
+          guild.feature_controls ||= {};
+          guild.feature_controls[featureKey] = enabled;
+        }
+        const label = input.closest("label")?.querySelector("small");
+        if (label) label.textContent = enabled ? "Aktiv" : "Deaktiviert";
+        if (featureStatus) featureStatus.textContent = `${featureLabels[featureKey] || featureKey} wurde ${enabled ? "aktiviert" : "deaktiviert"}.`;
+        await loadGlobalAuditLog();
+      } catch (error) {
+        input.checked = !enabled;
+        if (featureStatus) featureStatus.textContent = `Feature konnte nicht geaendert werden: ${error.message}`;
+      } finally {
+        input.disabled = false;
+      }
     }
 
     async function loadGuildHistory(guildId) {
@@ -901,6 +1023,7 @@
       showLogin("Discord-Sitzung wurde lokal entfernt.");
     });
     refreshButton.addEventListener("click", loadAdminDashboard);
+    saveMaintenance.addEventListener("click", updateMaintenance);
     showResolvedErrors.addEventListener("change", loadErrors);
     errorCenter.addEventListener("click", (event) => {
       const button = event.target.closest("[data-resolve-error]");

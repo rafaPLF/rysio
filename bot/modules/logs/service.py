@@ -27,6 +27,8 @@ class LogService:
         channel_id: int | None = None,
         details: dict[str, str | int | None] | None = None,
     ) -> None:
+        if not getattr(bot, "is_feature_enabled", lambda _guild_id, _feature: True)(guild.id, "logs"):
+            return
         if not await self.is_enabled(bot, guild.id):
             return
 

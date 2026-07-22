@@ -52,12 +52,26 @@ def is_guild_blocked(bot: discord.Client, guild_id: int | None) -> bool:
     return bool(checker and checker(guild_id))
 
 
-async def allow_guild_interaction(interaction: discord.Interaction) -> bool:
-    if not is_guild_blocked(interaction.client, interaction.guild_id):
+async def allow_guild_interaction(
+    interaction: discord.Interaction,
+    *,
+    feature_key: str | None = None,
+) -> bool:
+    if has_owner_access(interaction.user.id):
+        return True
+
+    message: str | None = None
+    if getattr(interaction.client, "maintenance_active", False):
+        message = getattr(interaction.client, "maintenance_message", "Rysio wird gerade gewartet.")
+    elif is_guild_blocked(interaction.client, interaction.guild_id):
+        message = "Rysio ist auf diesem Server voruebergehend deaktiviert. Bitte wende dich an den Server-Owner."
+    elif interaction.guild_id is not None and feature_key:
+        checker = getattr(interaction.client, "is_feature_enabled", None)
+        if checker is not None and not checker(interaction.guild_id, feature_key):
+            message = "Dieses Rysio-Feature wurde fuer diesen Server deaktiviert."
+
+    if message is None:
         return True
     if not interaction.response.is_done():
-        await interaction.response.send_message(
-            "Rysio ist auf diesem Server voruebergehend deaktiviert. Bitte wende dich an den Server-Owner.",
-            ephemeral=True,
-        )
+        await interaction.response.send_message(message, ephemeral=True)
     return False

@@ -133,6 +133,8 @@ class AutorolesCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
+        if not self.bot.is_feature_enabled(member.guild.id, "autoroles"):  # type: ignore[attr-defined]
+            return
         await self.service.assign_join_role(self.bot, member)
 
 

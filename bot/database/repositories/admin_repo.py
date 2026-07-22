@@ -10,9 +10,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot.database.models.admin import (
     AdminActionLog,
     AdminAnnouncement,
+    BotMaintenance,
     GuildActivity,
+    GuildFeatureToggle,
     GuildRestriction,
     SystemError,
+)
+
+
+MANAGEABLE_FEATURES = (
+    "tickets",
+    "verification",
+    "welcome",
+    "join_to_create",
+    "notifications",
+    "stats",
+    "moderation",
+    "reaction_roles",
+    "autoroles",
+    "antispam",
+    "logs",
 )
 
 
@@ -27,6 +44,58 @@ def _as_utc(value: datetime | None) -> datetime | None:
 class AdminRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    async def get_maintenance(self) -> BotMaintenance | None:
+        return await self.session.get(BotMaintenance, 1)
+
+    async def set_maintenance(
+        self,
+        *,
+        active: bool,
+        message: str | None,
+        actor_user_id: int,
+    ) -> BotMaintenance:
+        entry = await self.get_maintenance()
+        if entry is None:
+            entry = BotMaintenance(id=1)
+            self.session.add(entry)
+        entry.active = active
+        entry.message = message.strip() if message else None
+        entry.updated_by_user_id = actor_user_id
+        entry.updated_at = datetime.now(timezone.utc)
+        await self.session.flush()
+        return entry
+
+    async def list_disabled_features(self) -> dict[int, set[str]]:
+        query = select(GuildFeatureToggle).where(GuildFeatureToggle.enabled.is_(False))
+        result = await self.session.execute(query)
+        disabled: dict[int, set[str]] = {}
+        for entry in result.scalars().all():
+            disabled.setdefault(entry.guild_id, set()).add(entry.feature_key)
+        return disabled
+
+    async def list_feature_toggles(self, guild_id: int) -> list[GuildFeatureToggle]:
+        query = select(GuildFeatureToggle).where(GuildFeatureToggle.guild_id == guild_id)
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
+    async def set_feature_enabled(
+        self,
+        guild_id: int,
+        feature_key: str,
+        *,
+        enabled: bool,
+        actor_user_id: int,
+    ) -> GuildFeatureToggle:
+        entry = await self.session.get(GuildFeatureToggle, (guild_id, feature_key))
+        if entry is None:
+            entry = GuildFeatureToggle(guild_id=guild_id, feature_key=feature_key)
+            self.session.add(entry)
+        entry.enabled = enabled
+        entry.updated_by_user_id = actor_user_id
+        entry.updated_at = datetime.now(timezone.utc)
+        await self.session.flush()
+        return entry
 
     async def get_restriction(self, guild_id: int) -> GuildRestriction | None:
         return await self.session.get(GuildRestriction, guild_id)

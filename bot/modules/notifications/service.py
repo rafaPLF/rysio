@@ -143,6 +143,8 @@ class NotificationService:
     async def poll_guild(self, bot: discord.Client, guild_id: int) -> int:
         if getattr(bot, "is_guild_blocked", lambda _guild_id: False)(guild_id):
             return 0
+        if not getattr(bot, "is_feature_enabled", lambda _guild_id, _feature: True)(guild_id, "notifications"):
+            return 0
         await self.startup()
         async with bot.database.session() as session:  # type: ignore[attr-defined]
             repo = NotificationSubscriptionRepository(session)
@@ -158,6 +160,11 @@ class NotificationService:
         if not getattr(subscription, "enabled", True):
             return
         if getattr(bot, "is_guild_blocked", lambda _guild_id: False)(subscription.guild_id):
+            return
+        if not getattr(bot, "is_feature_enabled", lambda _guild_id, _feature: True)(
+            subscription.guild_id,
+            "notifications",
+        ):
             return
 
         try:

@@ -258,7 +258,7 @@ class TicketCategorySelectView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         from bot.utils.access import allow_guild_interaction
 
-        return await allow_guild_interaction(interaction)
+        return await allow_guild_interaction(interaction, feature_key="tickets")
 
 
 class TicketTopicSelect(discord.ui.Select):
@@ -354,7 +354,7 @@ class TicketTopicSelectView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         from bot.utils.access import allow_guild_interaction
 
-        return await allow_guild_interaction(interaction)
+        return await allow_guild_interaction(interaction, feature_key="tickets")
 
 
 class TicketCreateView(discord.ui.View):
@@ -364,7 +364,7 @@ class TicketCreateView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         from bot.utils.access import allow_guild_interaction
 
-        return await allow_guild_interaction(interaction)
+        return await allow_guild_interaction(interaction, feature_key="tickets")
 
     @discord.ui.button(label="Ticket erstellen", style=discord.ButtonStyle.green, custom_id="tickets:create")
     async def create_ticket(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
@@ -440,7 +440,7 @@ class TicketManageView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         from bot.utils.access import allow_guild_interaction
 
-        return await allow_guild_interaction(interaction)
+        return await allow_guild_interaction(interaction, feature_key="tickets")
 
     async def _has_staff_access(self, interaction: discord.Interaction) -> bool:
         if interaction.guild is None:

@@ -149,6 +149,8 @@ class WelcomeCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
+        if not self.bot.is_feature_enabled(member.guild.id, "welcome"):  # type: ignore[attr-defined]
+            return
         settings = await self.bot.guild_config.get_settings(self.bot.database, member.guild.id)  # type: ignore[attr-defined]
         if settings is None or not settings.welcome_enabled or not settings.welcome_channel_id:
             return

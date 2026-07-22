@@ -54,7 +54,7 @@ class VerificationView(discord.ui.View):
         super().__init__(timeout=None)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return await allow_guild_interaction(interaction)
+        return await allow_guild_interaction(interaction, feature_key="verification")
 
     @discord.ui.button(label="Verifizieren", style=discord.ButtonStyle.green, custom_id="verification:confirm")
     async def verify(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:

@@ -155,6 +155,8 @@ class StatsService:
     async def refresh_all(self, bot: discord.Client) -> int:
         total_updated = 0
         for guild in bot.guilds:
+            if not getattr(bot, "is_feature_enabled", lambda _guild_id, _feature: True)(guild.id, "stats"):
+                continue
             total_updated += await self.refresh_guild(bot, guild)
         return total_updated
 

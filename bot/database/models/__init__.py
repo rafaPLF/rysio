@@ -1,7 +1,9 @@
 from bot.database.models.admin import (
     AdminActionLog,
     AdminAnnouncement,
+    BotMaintenance,
     GuildActivity,
+    GuildFeatureToggle,
     GuildRestriction,
     SystemError,
 )
@@ -21,9 +23,11 @@ from bot.database.models.verification import VerificationSettings
 __all__ = [
     "AdminActionLog",
     "AdminAnnouncement",
+    "BotMaintenance",
     "AuditLog",
     "Guild",
     "GuildActivity",
+    "GuildFeatureToggle",
     "GuildRestriction",
     "GuildSettings",
     "LFGPost",

@@ -136,6 +136,8 @@ class AntiSpamCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
+        if message.guild is not None and not self.bot.is_feature_enabled(message.guild.id, "antispam"):  # type: ignore[attr-defined]
+            return
         await self.service.process_message(self.bot, message)
 
 

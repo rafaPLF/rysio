@@ -19,7 +19,7 @@ from aiohttp import web
 from sqlalchemy import text
 
 from bot.database.models.admin import AdminAnnouncement
-from bot.database.repositories.admin_repo import AdminRepository
+from bot.database.repositories.admin_repo import MANAGEABLE_FEATURES, AdminRepository
 from bot.database.repositories.audit_log_repo import AuditLogRepository
 from bot.database.repositories.guild_repo import GuildRepository
 from bot.database.repositories.notification_repo import NotificationSubscriptionRepository
@@ -400,6 +400,7 @@ def _serialize_admin_guild(
     last_activity=None,
     guild_record=None,
     restriction=None,
+    feature_controls: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     restriction_active = False
     if restriction and restriction.active:
@@ -479,6 +480,7 @@ def _serialize_admin_guild(
             "expires_at": restriction.expires_at.isoformat() if restriction and restriction.expires_at else None,
             "updated_at": restriction.updated_at.isoformat() if restriction and restriction.updated_at else None,
         },
+        "feature_controls": feature_controls or {key: True for key in MANAGEABLE_FEATURES},
         "bot_state": {
             "available": not guild.unavailable,
             "bot_member_present": bot_member is not None,
@@ -723,6 +725,47 @@ async def auth_middleware(request: web.Request, handler):
         return web.json_response({"error": "missing_authentication"}, status=401)
 
     request["panel_session"] = session
+    return await handler(request)
+
+
+@web.middleware
+async def feature_control_middleware(request: web.Request, handler):
+    if request.method == "OPTIONS" or request.path.startswith("/api/admin/") or _session_is_owner(request):
+        return await handler(request)
+
+    bot = request.app.get("bot")
+    if bot is None:
+        return await handler(request)
+    if bot.maintenance_active and request.path.startswith("/api/guilds/"):
+        return web.json_response(
+            {"error": "maintenance", "message": bot.maintenance_message},
+            status=503,
+        )
+    if request.method in {"GET", "HEAD"}:
+        return await handler(request)
+
+    match = re.match(r"^/api/guilds/(?P<guild_id>\d+)/(?P<section>[^/]+)", request.path)
+    if match is None:
+        return await handler(request)
+    feature_key = {
+        "tickets": "tickets",
+        "verification": "verification",
+        "welcome": "welcome",
+        "join-to-create": "join_to_create",
+        "notifications": "notifications",
+        "stats": "stats",
+        "logs": "logs",
+        "moderation": "moderation",
+        "reaction-roles": "reaction_roles",
+        "autoroles": "autoroles",
+        "antispam": "antispam",
+    }.get(match.group("section"))
+    guild_id = int(match.group("guild_id"))
+    if feature_key and not bot.is_feature_enabled(guild_id, feature_key):
+        return web.json_response(
+            {"error": "feature_disabled", "feature_key": feature_key},
+            status=423,
+        )
     return await handler(request)
 
 
@@ -2270,6 +2313,88 @@ async def get_panel_session(request: web.Request) -> web.Response:
     )
 
 
+async def get_admin_maintenance(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    bot = request.app["bot"]
+    return web.json_response(
+        {
+            "active": bool(getattr(bot, "maintenance_active", False)),
+            "message": getattr(bot, "maintenance_message", "Rysio wird gerade gewartet."),
+        }
+    )
+
+
+async def update_admin_maintenance(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    active = bool(payload.get("active"))
+    message = str(payload.get("message") or "").strip()[:1000]
+    if active and not message:
+        return web.json_response({"error": "maintenance_message_required"}, status=400)
+    actor_user_id = _session_user_id(request) or 0
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        repo = AdminRepository(session)
+        entry = await repo.set_maintenance(
+            active=active,
+            message=message or None,
+            actor_user_id=actor_user_id,
+        )
+        await repo.add_action(
+            action_type="maintenance_updated",
+            actor_user_id=actor_user_id,
+            summary=f"Globaler Wartungsmodus: {'aktiviert' if active else 'deaktiviert'}",
+            details={"active": active, "message": message or None},
+        )
+    bot = request.app["bot"]
+    bot.set_maintenance(entry.active, entry.message)
+    return web.json_response({"active": entry.active, "message": bot.maintenance_message})
+
+
+async def update_admin_guild_feature(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    bot = request.app["bot"]
+    guild_id = int(request.match_info["guild_id"])
+    feature_key = request.match_info["feature_key"]
+    if feature_key not in MANAGEABLE_FEATURES:
+        return web.json_response({"error": "unsupported_feature"}, status=400)
+    guild = bot.get_guild(guild_id) if bot is not None else None
+    if guild is None:
+        return web.json_response({"error": "guild_not_found"}, status=404)
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(payload.get("enabled"), bool):
+        return web.json_response({"error": "enabled_must_be_boolean"}, status=400)
+    enabled = payload["enabled"]
+    actor_user_id = _session_user_id(request) or 0
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        repo = AdminRepository(session)
+        await repo.set_feature_enabled(
+            guild_id,
+            feature_key,
+            enabled=enabled,
+            actor_user_id=actor_user_id,
+        )
+        await repo.add_action(
+            action_type="feature_toggle_updated",
+            actor_user_id=actor_user_id,
+            guild_id=guild_id,
+            summary=f"{feature_key} fuer {guild.name}: {'aktiviert' if enabled else 'deaktiviert'}",
+            details={"feature_key": feature_key, "enabled": enabled},
+        )
+    bot.set_feature_enabled(guild_id, feature_key, enabled)
+    return web.json_response({"guild_id": str(guild_id), "feature_key": feature_key, "enabled": enabled})
+
+
 async def get_admin_guilds(request: web.Request) -> web.Response:
     if not _session_is_owner(request):
         return _forbidden("owner_required")
@@ -2317,6 +2442,7 @@ async def get_admin_guilds(request: web.Request) -> web.Response:
                     last_activity=last_activity,
                     guild_record=guild_record,
                     restriction=restriction,
+                    feature_controls={key: bot.is_feature_enabled(guild.id, key) for key in MANAGEABLE_FEATURES},
                 )
             )
 
@@ -2420,6 +2546,7 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
                 last_activity=last_activity,
                 guild_record=guild_record,
                 restriction=restriction,
+                feature_controls={key: bot.is_feature_enabled(guild.id, key) for key in MANAGEABLE_FEATURES},
             ),
         }
     )
@@ -2908,7 +3035,10 @@ async def cors_middleware(request: web.Request, handler):
 
 
 def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_origin: str = "", *, bot=None) -> web.Application:
-    app = web.Application(middlewares=[cors_middleware, error_capture_middleware, auth_middleware], client_max_size=8 * 1024**2)
+    app = web.Application(
+        middlewares=[cors_middleware, error_capture_middleware, auth_middleware, feature_control_middleware],
+        client_max_size=8 * 1024**2,
+    )
     app["database"] = database
     app["bot"] = bot
     app["api_token"] = api_token
@@ -2931,6 +3061,8 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/oauth/discord/callback", discord_callback)
     app.router.add_get("/api/panel/session", get_panel_session)
     app.router.add_get("/api/admin/guilds", get_admin_guilds)
+    app.router.add_get("/api/admin/maintenance", get_admin_maintenance)
+    app.router.add_put("/api/admin/maintenance", update_admin_maintenance)
     app.router.add_get("/api/admin/system-status", get_admin_system_status)
     app.router.add_get("/api/admin/errors", get_admin_errors)
     app.router.add_patch("/api/admin/errors/{error_id:\\d+}/resolve", resolve_admin_error)
@@ -2941,6 +3073,10 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/admin/guilds/{guild_id:\\d+}/history", get_admin_guild_history)
     app.router.add_put("/api/admin/guilds/{guild_id:\\d+}/premium", update_admin_guild_premium)
     app.router.add_put("/api/admin/guilds/{guild_id:\\d+}/restriction", update_admin_guild_restriction)
+    app.router.add_put(
+        "/api/admin/guilds/{guild_id:\\d+}/features/{feature_key}",
+        update_admin_guild_feature,
+    )
     app.router.add_get("/api/guilds/{guild_id:\\d+}/logs", get_guild_logs)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/overview", get_guild_overview)
     app.router.add_put("/api/guilds/{guild_id:\\d+}/branding", save_guild_branding)

@@ -83,7 +83,7 @@ class ReactionRolePanelView(discord.ui.View):
             self.add_item(ReactionRoleButton(entry))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return await allow_guild_interaction(interaction)
+        return await allow_guild_interaction(interaction, feature_key="reaction_roles")
 
 
 class ReactionRoleManageView(discord.ui.View):
@@ -92,7 +92,7 @@ class ReactionRoleManageView(discord.ui.View):
         self.panel_id = panel_id
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return await allow_guild_interaction(interaction)
+        return await allow_guild_interaction(interaction, feature_key="reaction_roles")
 
     async def _ensure_admin(self, interaction: discord.Interaction) -> bool:
         from bot.utils.access import can_manage_guild
@@ -221,7 +221,7 @@ class ReactionRoleAddView(discord.ui.View):
         self.add_item(ReactionRoleAddSelect(panel_id))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return await allow_guild_interaction(interaction)
+        return await allow_guild_interaction(interaction, feature_key="reaction_roles")
 
 
 class ReactionRoleRemoveSelect(discord.ui.Select["ReactionRoleRemoveView"]):
@@ -268,4 +268,4 @@ class ReactionRoleRemoveView(discord.ui.View):
         self.add_item(ReactionRoleRemoveSelect(panel_id, entries))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return await allow_guild_interaction(interaction)
+        return await allow_guild_interaction(interaction, feature_key="reaction_roles")

@@ -147,14 +147,20 @@ class StatsCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
+        if not self.bot.is_feature_enabled(member.guild.id, "stats"):  # type: ignore[attr-defined]
+            return
         await self.service.refresh_guild(self.bot, member.guild)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
+        if not self.bot.is_feature_enabled(member.guild.id, "stats"):  # type: ignore[attr-defined]
+            return
         await self.service.refresh_guild(self.bot, member.guild)
 
     @commands.Cog.listener()
     async def on_presence_update(self, before: discord.Member, after: discord.Member) -> None:
+        if not self.bot.is_feature_enabled(after.guild.id, "stats"):  # type: ignore[attr-defined]
+            return
         if before.status == after.status:
             return
         await self.service.refresh_guild(self.bot, after.guild)

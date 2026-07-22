@@ -138,6 +138,8 @@ class JoinToCreateCog(commands.Cog):
         before: discord.VoiceState,
         after: discord.VoiceState,
     ) -> None:
+        if not self.bot.is_feature_enabled(member.guild.id, "join_to_create"):  # type: ignore[attr-defined]
+            return
         if member.bot:
             return
         await self.service.handle_voice_state_update(self.bot, member, before, after)

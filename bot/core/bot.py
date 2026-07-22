@@ -23,21 +23,40 @@ from bot.web.server import WebApiServer
 from bot.modules.reaction_roles.service import ReactionRoleService
 from bot.modules.tickets.service import TicketService
 from bot.modules.verification.service import VerificationService
+from bot.utils.access import has_owner_access
 
 logger = logging.getLogger(__name__)
 
 
 class RysioCommandTree(app_commands.CommandTree):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        checker = getattr(self.client, "is_guild_blocked", None)
-        if interaction.guild_id is None or checker is None or not checker(interaction.guild_id):
+        if has_owner_access(interaction.user.id):
             return True
-        if not interaction.response.is_done():
-            await interaction.response.send_message(
-                "Rysio ist auf diesem Server voruebergehend deaktiviert. Bitte wende dich an den Server-Owner.",
-                ephemeral=True,
-            )
-        return False
+        if getattr(self.client, "maintenance_active", False):
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    getattr(self.client, "maintenance_message", "Rysio wird gerade gewartet. Bitte versuche es spaeter erneut."),
+                    ephemeral=True,
+                )
+            return False
+        checker = getattr(self.client, "is_guild_blocked", None)
+        if interaction.guild_id is not None and checker is not None and checker(interaction.guild_id):
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "Rysio ist auf diesem Server voruebergehend deaktiviert. Bitte wende dich an den Server-Owner.",
+                    ephemeral=True,
+                )
+            return False
+        command_name = interaction.command.qualified_name.split()[0] if interaction.command else ""
+        feature_key = self.client.feature_for_command(command_name)  # type: ignore[attr-defined]
+        if interaction.guild_id is not None and feature_key and not self.client.is_feature_enabled(interaction.guild_id, feature_key):  # type: ignore[attr-defined]
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "Dieses Rysio-Feature wurde fuer diesen Server deaktiviert.",
+                    ephemeral=True,
+                )
+            return False
+        return True
 
     async def on_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
         recorder = getattr(self.client, "record_system_error", None)
@@ -89,6 +108,9 @@ class DCBot(commands.Bot):
         self._patch_notes_checked = False
         self._guild_commands_synced = False
         self._blocked_guilds: dict[int, datetime | None] = {}
+        self._maintenance_active = False
+        self._maintenance_message = "Rysio wird gerade gewartet. Bitte versuche es spaeter erneut."
+        self._disabled_features: dict[int, set[str]] = {}
         self._activity_throttle: dict[tuple[int, str], float] = {}
         self._activity_write_count = 0
 
@@ -110,6 +132,64 @@ class DCBot(commands.Bot):
         else:
             self._blocked_guilds.pop(guild_id, None)
 
+    @property
+    def maintenance_active(self) -> bool:
+        return self._maintenance_active
+
+    @property
+    def maintenance_message(self) -> str:
+        return self._maintenance_message
+
+    def set_maintenance(self, active: bool, message: str | None = None) -> None:
+        self._maintenance_active = active
+        if message:
+            self._maintenance_message = message
+
+    def is_feature_enabled(self, guild_id: int, feature_key: str) -> bool:
+        return feature_key not in self._disabled_features.get(guild_id, set())
+
+    def set_feature_enabled(self, guild_id: int, feature_key: str, enabled: bool) -> None:
+        disabled = self._disabled_features.setdefault(guild_id, set())
+        if enabled:
+            disabled.discard(feature_key)
+            if not disabled:
+                self._disabled_features.pop(guild_id, None)
+        else:
+            disabled.add(feature_key)
+
+    @staticmethod
+    def feature_for_command(command_name: str) -> str | None:
+        return {
+            "tickets": "tickets",
+            "verification": "verification",
+            "welcome": "welcome",
+            "jtc": "join_to_create",
+            "notifications": "notifications",
+            "stats": "stats",
+            "mod": "moderation",
+            "reactionroles": "reaction_roles",
+            "autorole": "autoroles",
+            "antispam": "antispam",
+            "logs": "logs",
+        }.get(command_name)
+
+    @staticmethod
+    def feature_for_component(custom_id: str) -> str | None:
+        prefixes = {
+            "ticket": "tickets",
+            "verification": "verification",
+            "reaction-role": "reaction_roles",
+            "reactionroles": "reaction_roles",
+        }
+        lowered = custom_id.lower()
+        return next((feature for prefix, feature in prefixes.items() if lowered.startswith(prefix)), None)
+
+    async def _reject_interaction(self, interaction: discord.Interaction, message: str) -> None:
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+
     @staticmethod
     def _event_guild_id(args: tuple[object, ...]) -> int | None:
         for value in args:
@@ -123,6 +203,22 @@ class DCBot(commands.Bot):
 
     def dispatch(self, event_name: str, /, *args, **kwargs) -> None:
         guild_id = self._event_guild_id(args)
+        if event_name == "interaction" and args and isinstance(args[0], discord.Interaction):
+            interaction = args[0]
+            if interaction.guild_id is not None and not has_owner_access(interaction.user.id):
+                if interaction.type in {discord.InteractionType.component, discord.InteractionType.modal_submit}:
+                    if self._maintenance_active:
+                        asyncio.create_task(self._reject_interaction(interaction, self._maintenance_message))
+                        return
+                    custom_id = str((interaction.data or {}).get("custom_id", ""))
+                    feature_key = self.feature_for_component(custom_id)
+                    if feature_key and not self.is_feature_enabled(interaction.guild_id, feature_key):
+                        asyncio.create_task(
+                            self._reject_interaction(interaction, "Dieses Rysio-Feature wurde fuer diesen Server deaktiviert.")
+                        )
+                        return
+        if event_name not in {"interaction", "guild_remove"} and guild_id is not None and self._maintenance_active:
+            return
         if event_name not in {"interaction", "guild_remove"} and guild_id is not None and self.is_guild_blocked(guild_id):
             return
         activity = self._activity_payload(event_name, args)
@@ -241,8 +337,13 @@ class DCBot(commands.Bot):
         from bot.database.repositories.admin_repo import AdminRepository
 
         async with self.database.session() as session:
-            restrictions = await AdminRepository(session).list_active_restrictions()
+            admin_repo = AdminRepository(session)
+            restrictions = await admin_repo.list_active_restrictions()
             self._blocked_guilds = {entry.guild_id: entry.expires_at for entry in restrictions}
+            maintenance = await admin_repo.get_maintenance()
+            if maintenance is not None:
+                self.set_maintenance(maintenance.active, maintenance.message)
+            self._disabled_features = await admin_repo.list_disabled_features()
         await self.web_api.start()
         await self.owner_control.load()
         await load_extensions(self)

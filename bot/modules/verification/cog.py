@@ -115,6 +115,8 @@ class VerificationCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        if payload.guild_id is not None and not self.bot.is_feature_enabled(payload.guild_id, "verification"):  # type: ignore[attr-defined]
+            return
         if payload.guild_id is None or self.bot.user is None or payload.user_id == self.bot.user.id:
             return
 

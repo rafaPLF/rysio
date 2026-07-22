@@ -7,7 +7,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from bot.database.base import Base
-from bot.database.models import AdminActionLog, AdminAnnouncement, AuditLog, Guild, GuildActivity, GuildRestriction, GuildSettings, LFGPost, ModerationCase, NotificationSubscription, PremiumSubscription, ReactionRoleEntry, ReactionRolePanel, StatChannel, SystemError, TempVoiceChannel, Ticket, TicketNote, TicketPanel, VerificationSettings  # noqa: F401
+from bot.database.models import AdminActionLog, AdminAnnouncement, AuditLog, BotMaintenance, Guild, GuildActivity, GuildFeatureToggle, GuildRestriction, GuildSettings, LFGPost, ModerationCase, NotificationSubscription, PremiumSubscription, ReactionRoleEntry, ReactionRolePanel, StatChannel, SystemError, TempVoiceChannel, Ticket, TicketNote, TicketPanel, VerificationSettings  # noqa: F401
 
 
 class DatabaseSessionManager:
