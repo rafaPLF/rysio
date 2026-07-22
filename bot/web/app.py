@@ -4,11 +4,14 @@ import base64
 import binascii
 import json
 import re
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import discord
 from aiohttp import web
+from sqlalchemy import text
 
 from bot.database.repositories.audit_log_repo import AuditLogRepository
 from bot.database.repositories.guild_repo import GuildRepository
@@ -382,6 +385,7 @@ def _serialize_admin_guild(
     owner_name: str,
     plan: str,
     owner_bypass_enabled: bool,
+    premium_expires_at=None,
     settings=None,
     notification_count: int = 0,
     panel_count: int = 0,
@@ -422,6 +426,28 @@ def _serialize_admin_guild(
         and settings.ticket_enabled
     ) or panel_count > 0 or open_ticket_count > 0
 
+    bot_member = guild.me
+    required_permissions = {
+        "view_channel": "Kanäle ansehen",
+        "send_messages": "Nachrichten senden",
+        "embed_links": "Links einbetten",
+        "read_message_history": "Nachrichtenverlauf anzeigen",
+        "manage_channels": "Kanäle verwalten",
+        "manage_roles": "Rollen verwalten",
+        "manage_messages": "Nachrichten verwalten",
+    }
+    missing_permissions: list[str] = []
+    if bot_member is None:
+        missing_permissions = list(required_permissions.values())
+    else:
+        guild_permissions = bot_member.guild_permissions
+        missing_permissions = [
+            label
+            for permission_name, label in required_permissions.items()
+            if not getattr(guild_permissions, permission_name, False)
+        ]
+    intents = getattr(getattr(guild, "_state", None), "_intents", None)
+
     return {
         "id": str(guild.id),
         "name": guild.name,
@@ -431,7 +457,16 @@ def _serialize_admin_guild(
         "owner_name": owner_name,
         "plan": plan,
         "premium_active": plan != "free",
+        "premium_expires_at": premium_expires_at.isoformat() if premium_expires_at else None,
         "owner_bypass_enabled": owner_bypass_enabled,
+        "bot_state": {
+            "available": not guild.unavailable,
+            "bot_member_present": bot_member is not None,
+            "permissions_ok": not missing_permissions,
+            "missing_permissions": missing_permissions,
+            "members_intent_enabled": bool(getattr(intents, "members", False)),
+            "message_content_intent_enabled": bool(getattr(intents, "message_content", False)),
+        },
         "limits": {
             "ticket_panels": 1 if plan == "free" else 5,
             "open_tickets_per_user": MAX_OPEN_TICKETS_PER_USER,
@@ -2229,7 +2264,8 @@ async def get_admin_guilds(request: web.Request) -> web.Response:
         for guild in sorted(bot.guilds, key=lambda entry: entry.name.lower()):
             owner_member = guild.get_member(guild.owner_id)
             owner_name = owner_member.display_name if owner_member is not None else f"User {guild.owner_id}"
-            plan = await premium_repo.get_active_plan(guild.id)
+            premium_subscription = await premium_repo.get_active_subscription(guild.id)
+            plan = premium_subscription.plan if premium_subscription is not None else "free"
             settings = await guild_repo.get_settings(guild.id)
             guild_record = await guild_repo.get_guild(guild.id)
             notifications = await notification_repo.list_for_guild(guild.id)
@@ -2243,6 +2279,7 @@ async def get_admin_guilds(request: web.Request) -> web.Response:
                     owner_name=owner_name,
                     plan=plan,
                     owner_bypass_enabled=has_owner_bypass(bot, user_id),
+                    premium_expires_at=premium_subscription.expires_at if premium_subscription else None,
                     settings=settings,
                     notification_count=len(notifications),
                     panel_count=panel_count,
@@ -2281,6 +2318,19 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
     if plan not in {"free", "premium"}:
         return web.json_response({"error": "invalid_plan"}, status=400)
 
+    expires_at = None
+    raw_expires_at = str(payload.get("expires_at") or "").strip()
+    if plan == "premium" and raw_expires_at:
+        try:
+            expires_at = datetime.fromisoformat(raw_expires_at.replace("Z", "+00:00"))
+        except ValueError:
+            return web.json_response({"error": "invalid_expiration"}, status=400)
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        expires_at = expires_at.astimezone(timezone.utc)
+        if expires_at <= datetime.now(timezone.utc):
+            return web.json_response({"error": "expiration_must_be_in_future"}, status=400)
+
     database: DatabaseSessionManager = request.app["database"]
     async with database.session() as session:
         premium_repo = PremiumRepository(session)
@@ -2288,8 +2338,14 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
         notification_repo = NotificationSubscriptionRepository(session)
         ticket_repo = TicketRepository(session)
         audit_log_repo = AuditLogRepository(session)
-        await premium_repo.set_plan(guild.id, plan, active=(plan != "free"))
-        current_plan = await premium_repo.get_active_plan(guild.id)
+        await premium_repo.set_plan(
+            guild.id,
+            plan,
+            active=(plan != "free"),
+            expires_at=expires_at,
+        )
+        premium_subscription = await premium_repo.get_active_subscription(guild.id)
+        current_plan = premium_subscription.plan if premium_subscription is not None else "free"
         settings = await guild_repo.get_settings(guild.id)
         guild_record = await guild_repo.get_guild(guild.id)
         notifications = await notification_repo.list_for_guild(guild.id)
@@ -2308,6 +2364,7 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
                 owner_name=owner_name,
                 plan=current_plan,
                 owner_bypass_enabled=has_owner_bypass(bot, _session_user_id(request) or 0),
+                premium_expires_at=premium_subscription.expires_at if premium_subscription else None,
                 settings=settings,
                 notification_count=len(notifications),
                 panel_count=panel_count,
@@ -2315,6 +2372,46 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
                 last_activity=last_activity,
                 guild_record=guild_record,
             ),
+        }
+    )
+
+
+async def get_admin_system_status(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+
+    bot = request.app["bot"]
+    database: DatabaseSessionManager = request.app["database"]
+    database_ok = False
+    database_latency_ms = None
+    database_error = None
+    started = time.perf_counter()
+    try:
+        async with database.session() as session:
+            await session.execute(text("SELECT 1"))
+        database_ok = True
+        database_latency_ms = round((time.perf_counter() - started) * 1000, 1)
+    except Exception as exc:  # pragma: no cover - depends on external database state
+        database_error = type(exc).__name__
+
+    bot_ready = bool(bot is not None and bot.is_ready())
+    return web.json_response(
+        {
+            "api": {
+                "ok": True,
+                "uptime_seconds": round(time.monotonic() - request.app["started_monotonic"]),
+            },
+            "database": {
+                "ok": database_ok,
+                "latency_ms": database_latency_ms,
+                "error": database_error,
+            },
+            "discord": {
+                "ok": bot_ready,
+                "latency_ms": round(bot.latency * 1000, 1) if bot_ready else None,
+                "guild_count": len(bot.guilds) if bot is not None else 0,
+                "user": str(bot.user) if bot is not None and bot.user is not None else None,
+            },
         }
     )
 
@@ -2342,6 +2439,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app["bot"] = bot
     app["api_token"] = api_token
     app["allowed_origin"] = allowed_origin
+    app["started_monotonic"] = time.monotonic()
     app["oauth_states"] = {}
     app["panel_sessions"] = {}
     app["notification_service"] = NotificationService()
@@ -2359,6 +2457,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/oauth/discord/callback", discord_callback)
     app.router.add_get("/api/panel/session", get_panel_session)
     app.router.add_get("/api/admin/guilds", get_admin_guilds)
+    app.router.add_get("/api/admin/system-status", get_admin_system_status)
     app.router.add_put("/api/admin/guilds/{guild_id:\\d+}/premium", update_admin_guild_premium)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/logs", get_guild_logs)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/overview", get_guild_overview)

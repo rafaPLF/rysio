@@ -40,8 +40,8 @@
         linear-gradient(180deg, #2d333b 0%, #313841 100%);
     }
 
-    button, select, a { font: inherit; }
-    button, select {
+    button, select, input, a { font: inherit; }
+    button, select, input {
       width: 100%;
       min-height: 48px;
       padding: 12px 14px;
@@ -141,6 +141,13 @@
     .metric { padding: 16px; border-radius: 18px; border: 1px solid var(--border); background: rgba(43, 50, 60, 0.74); }
     .metric span { display: block; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; }
     .metric strong { display: block; color: var(--accent); font-size: 28px; margin-top: 7px; }
+    .health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .health-item { padding: 15px; border-radius: 16px; border: 1px solid var(--border); background: rgba(43, 50, 60, 0.7); }
+    .health-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .health-dot { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; background: var(--danger); box-shadow: 0 0 14px rgba(255, 133, 133, 0.42); }
+    .health-dot.ok { background: var(--green); box-shadow: 0 0 14px rgba(123, 240, 195, 0.45); }
+    .health-detail { margin-top: 7px; color: var(--muted); font-size: 12px; }
+    .filter-grid { display: grid; grid-template-columns: minmax(0, 1fr) 150px 170px; gap: 10px; margin-bottom: 14px; }
     .server-layout { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 16px; align-items: start; }
     label { display: block; margin-bottom: 8px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; }
     .empty { padding: 16px; border-radius: 16px; border: 1px dashed var(--border); color: var(--muted); background: rgba(43, 50, 60, 0.62); }
@@ -151,9 +158,12 @@
     .wide { grid-column: 1 / -1; }
     .button-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
     .button-row button { width: auto; min-width: 150px; }
+    .premium-control { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+    .premium-control input { max-width: 320px; }
+    .problem-list { margin: 8px 0 0; padding-left: 18px; color: var(--danger); font-size: 13px; }
 
     @media (max-width: 800px) {
-      .server-layout, .metrics { grid-template-columns: 1fr; }
+      .server-layout, .metrics, .health-grid, .filter-grid { grid-template-columns: 1fr; }
       .server-meta { grid-template-columns: 1fr; }
       .page { width: min(100% - 18px, 1240px); margin-top: 9px; }
       .topbar, .card { border-radius: 18px; }
@@ -209,8 +219,29 @@
       </section>
 
       <section class="card">
+        <h2>Systemstatus</h2>
+        <p class="muted">Live-Prüfung von API, Datenbank und Discord-Verbindung.</p>
+        <div class="health-grid" id="systemStatus" style="margin-top:16px;">
+          <div class="empty wide">Systemstatus wird geladen...</div>
+        </div>
+      </section>
+
+      <section class="card">
         <h2>Serververwaltung</h2>
         <p class="muted">Wähle einen Server aus. Details werden erst nach der Auswahl eingeblendet.</p>
+        <div class="filter-grid" style="margin-top:18px;">
+          <input id="guildSearch" type="search" placeholder="Server, Owner oder ID suchen">
+          <select id="planFilter" aria-label="Premium-Filter">
+            <option value="all">Alle Pläne</option>
+            <option value="premium">Premium</option>
+            <option value="free">Free</option>
+          </select>
+          <select id="healthFilter" aria-label="Status-Filter">
+            <option value="all">Jeder Status</option>
+            <option value="issues">Mit Problemen</option>
+            <option value="healthy">Ohne Probleme</option>
+          </select>
+        </div>
         <div class="server-layout" style="margin-top:18px;">
           <div>
             <label for="guildSelect">Bot-Server</label>
@@ -243,6 +274,10 @@
     const guildCount = document.getElementById("guildCount");
     const premiumCount = document.getElementById("premiumCount");
     const statusText = document.getElementById("statusText");
+    const systemStatus = document.getElementById("systemStatus");
+    const guildSearch = document.getElementById("guildSearch");
+    const planFilter = document.getElementById("planFilter");
+    const healthFilter = document.getElementById("healthFilter");
 
     let sessionToken = "";
     let adminGuilds = [];
@@ -342,7 +377,7 @@
           return;
         }
         showDashboard(session);
-        await loadAdminGuilds();
+        await loadAdminDashboard();
       } catch (error) {
         sessionToken = "";
         saveSessionToken();
@@ -350,8 +385,13 @@
       }
     }
 
-    async function loadAdminGuilds() {
+    async function loadAdminDashboard() {
       refreshButton.disabled = true;
+      await Promise.all([loadAdminGuilds(), loadSystemStatus()]);
+      refreshButton.disabled = false;
+    }
+
+    async function loadAdminGuilds() {
       statusText.textContent = "Admin-Daten werden geladen...";
       try {
         const payload = await fetchJson(`${API_BASE_URL}/api/admin/guilds`, { headers: authHeaders() });
@@ -362,22 +402,61 @@
       } catch (error) {
         statusText.textContent = `Admin-Daten konnten nicht geladen werden: ${error.message}`;
         guildDetail.innerHTML = '<div class="empty">Die Owner-API ist momentan nicht erreichbar.</div>';
-      } finally {
-        refreshButton.disabled = false;
       }
+    }
+
+    async function loadSystemStatus() {
+      try {
+        const payload = await fetchJson(`${API_BASE_URL}/api/admin/system-status`, { headers: authHeaders() });
+        const entries = [
+          ["API", payload.api?.ok, `Uptime ${formatDuration(payload.api?.uptime_seconds)}`],
+          ["Datenbank", payload.database?.ok, payload.database?.ok ? `${payload.database.latency_ms ?? "-"} ms` : (payload.database?.error || "nicht erreichbar")],
+          ["Discord", payload.discord?.ok, payload.discord?.ok ? `${payload.discord.latency_ms ?? "-"} ms · ${payload.discord.guild_count ?? 0} Server` : "nicht verbunden"],
+        ];
+        systemStatus.innerHTML = entries.map(([name, ok, detail]) => `
+          <article class="health-item">
+            <div class="health-head"><strong>${escapeHtml(name)}</strong><span class="health-dot ${ok ? "ok" : ""}"></span></div>
+            <p class="health-detail">${escapeHtml(detail)}</p>
+          </article>`).join("");
+      } catch (error) {
+        systemStatus.innerHTML = `<div class="empty wide">Systemstatus nicht verfügbar: ${escapeHtml(error.message)}</div>`;
+      }
+    }
+
+    function formatDuration(totalSeconds) {
+      const seconds = Math.max(0, Number(totalSeconds) || 0);
+      const days = Math.floor(seconds / 86400);
+      const hours = Math.floor((seconds % 86400) / 3600);
+      const minutes = Math.floor((seconds % 3600) / 60);
+      return days > 0 ? `${days} T ${hours} Std` : `${hours} Std ${minutes} Min`;
     }
 
     function renderGuildOptions() {
       const selected = guildSelect.value;
       guildSelect.innerHTML = '<option value="">Server auswählen</option>';
-      for (const guild of adminGuilds) {
+      const visibleGuilds = getFilteredGuilds();
+      for (const guild of visibleGuilds) {
         const option = document.createElement("option");
         option.value = String(guild.id);
         option.textContent = `${guild.name} (${guild.plan === "premium" ? "Premium" : "Free"})`;
         guildSelect.appendChild(option);
       }
-      if (selected && adminGuilds.some((guild) => String(guild.id) === selected)) guildSelect.value = selected;
+      if (selected && visibleGuilds.some((guild) => String(guild.id) === selected)) guildSelect.value = selected;
+      statusText.textContent = `${visibleGuilds.length} von ${adminGuilds.length} Servern sichtbar.`;
       renderSelectedGuild();
+    }
+
+    function getFilteredGuilds() {
+      const query = guildSearch.value.trim().toLowerCase();
+      return adminGuilds.filter((guild) => {
+        const haystack = [guild.name, guild.id, guild.owner_name, guild.owner_id].join(" ").toLowerCase();
+        const hasIssues = !guild.bot_state?.available || !guild.bot_state?.bot_member_present || !guild.bot_state?.permissions_ok;
+        if (query && !haystack.includes(query)) return false;
+        if (planFilter.value !== "all" && guild.plan !== planFilter.value) return false;
+        if (healthFilter.value === "issues" && !hasIssues) return false;
+        if (healthFilter.value === "healthy" && hasIssues) return false;
+        return true;
+      });
     }
 
     function renderMetrics() {
@@ -402,6 +481,10 @@
       const activity = guild.last_activity
         ? `${guild.last_activity.event_type || "Event"}: ${guild.last_activity.summary || "-"}`
         : "Noch keine Aktivität gespeichert.";
+      const missingPermissions = guild.bot_state?.missing_permissions || [];
+      const permissionProblems = missingPermissions.length
+        ? `<ul class="problem-list">${missingPermissions.map((permission) => `<li>${escapeHtml(permission)}</li>`).join("")}</ul>`
+        : '<strong style="color:var(--green);">Alle benötigten Berechtigungen vorhanden</strong>';
       guildDetail.innerHTML = `
         <article class="server-card">
           <div class="server-head">
@@ -420,18 +503,36 @@
             <div>Mod-Rollen<br><strong>${escapeHtml(guild.counts?.mod_roles ?? 0)}</strong></div>
             <div>Owner-Bypass<br><strong>${guild.owner_bypass_enabled ? "aktiv" : "aus"}</strong></div>
             <div>Ticket-Limit pro User<br><strong>${escapeHtml(guild.limits?.open_tickets_per_user ?? "-")}</strong></div>
+            <div>Server erreichbar<br><strong>${guild.bot_state?.available ? "Ja" : "Nein"}</strong></div>
+            <div>Members Intent<br><strong>${guild.bot_state?.members_intent_enabled ? "aktiv" : "aus"}</strong></div>
+            <div>Message Content Intent<br><strong>${guild.bot_state?.message_content_intent_enabled ? "aktiv" : "aus"}</strong></div>
+            <div>Premium bis<br><strong>${guild.premium_expires_at ? escapeHtml(formatDateTime(guild.premium_expires_at)) : (guild.plan === "premium" ? "Unbegrenzt" : "-")}</strong></div>
             <div class="wide">Aktive Features<br><strong>${escapeHtml(features.join(" · ") || "Keine")}</strong></div>
+            <div class="wide">Bot-Berechtigungen<br>${permissionProblems}</div>
             <div class="wide">Letzte Aktivität<br><strong>${escapeHtml(activity)}</strong></div>
             <div class="wide">DB aktualisiert<br><strong>${escapeHtml(formatDateTime(guild.db_updated_at))}</strong></div>
           </div>
-          <div class="button-row">
-            <button type="button" data-plan="premium">Premium geben</button>
-            <button type="button" class="danger" data-plan="free">Auf Free setzen</button>
+          <div class="premium-control">
+            <label for="premiumExpiry">Premium-Ablauf (leer = unbegrenzt)</label>
+            <input id="premiumExpiry" type="datetime-local">
+            <div class="button-row">
+              <button type="button" data-plan="premium">Premium speichern</button>
+              <button type="button" class="danger" data-plan="free">Auf Free setzen</button>
+            </div>
           </div>
         </article>`;
+      const expiryInput = document.getElementById("premiumExpiry");
+      if (expiryInput && guild.premium_expires_at) expiryInput.value = toLocalDateTimeInput(guild.premium_expires_at);
       for (const button of guildDetail.querySelectorAll("[data-plan]")) {
         button.addEventListener("click", () => updatePremium(guild.id, button.dataset.plan));
       }
+    }
+
+    function toLocalDateTimeInput(value) {
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return "";
+      const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+      return local.toISOString().slice(0, 16);
     }
 
     async function updatePremium(guildId, plan) {
@@ -439,10 +540,12 @@
       buttons.forEach((button) => { button.disabled = true; });
       statusText.textContent = "Premium-Status wird aktualisiert...";
       try {
+        const expiryValue = document.getElementById("premiumExpiry")?.value || "";
+        const expiresAt = plan === "premium" && expiryValue ? new Date(expiryValue).toISOString() : null;
         await fetchJson(`${API_BASE_URL}/api/admin/guilds/${guildId}/premium`, {
           method: "PUT",
           headers: { ...authHeaders(), "Content-Type": "application/json" },
-          body: JSON.stringify({ plan }),
+          body: JSON.stringify({ plan, expires_at: expiresAt }),
         });
         await loadAdminGuilds();
         guildSelect.value = String(guildId);
@@ -464,8 +567,11 @@
       saveSessionToken();
       showLogin("Discord-Sitzung wurde lokal entfernt.");
     });
-    refreshButton.addEventListener("click", loadAdminGuilds);
+    refreshButton.addEventListener("click", loadAdminDashboard);
     guildSelect.addEventListener("change", renderSelectedGuild);
+    guildSearch.addEventListener("input", renderGuildOptions);
+    planFilter.addEventListener("change", renderGuildOptions);
+    healthFilter.addEventListener("change", renderGuildOptions);
 
     loadSessionToken();
     loadSession();
