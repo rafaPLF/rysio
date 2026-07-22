@@ -13,6 +13,8 @@ import discord
 from aiohttp import web
 from sqlalchemy import text
 
+from bot.database.models.admin import AdminAnnouncement
+from bot.database.repositories.admin_repo import AdminRepository
 from bot.database.repositories.audit_log_repo import AuditLogRepository
 from bot.database.repositories.guild_repo import GuildRepository
 from bot.database.repositories.notification_repo import NotificationSubscriptionRepository
@@ -392,7 +394,14 @@ def _serialize_admin_guild(
     open_ticket_count: int = 0,
     last_activity=None,
     guild_record=None,
+    restriction=None,
 ) -> dict[str, Any]:
+    restriction_active = False
+    if restriction and restriction.active:
+        restriction_expires_at = restriction.expires_at
+        if restriction_expires_at is not None and restriction_expires_at.tzinfo is None:
+            restriction_expires_at = restriction_expires_at.replace(tzinfo=timezone.utc)
+        restriction_active = restriction_expires_at is None or restriction_expires_at > datetime.now(timezone.utc)
     mod_role_count = 0
     if settings is not None and settings.mod_role_ids_json:
         try:
@@ -459,6 +468,12 @@ def _serialize_admin_guild(
         "premium_active": plan != "free",
         "premium_expires_at": premium_expires_at.isoformat() if premium_expires_at else None,
         "owner_bypass_enabled": owner_bypass_enabled,
+        "restriction": {
+            "active": restriction_active,
+            "reason": restriction.reason if restriction else None,
+            "expires_at": restriction.expires_at.isoformat() if restriction and restriction.expires_at else None,
+            "updated_at": restriction.updated_at.isoformat() if restriction and restriction.updated_at else None,
+        },
         "bot_state": {
             "available": not guild.unavailable,
             "bot_member_present": bot_member is not None,
@@ -601,6 +616,12 @@ async def _get_authorized_guild(request: web.Request) -> discord.Guild | None:
     panel_session = request.get("panel_session")
     if panel_session is not None and guild_id not in get_manageable_guild_ids(panel_session):
         return None
+
+    if panel_session is not None and not _session_is_owner(request):
+        database: DatabaseSessionManager = request.app["database"]
+        async with database.session() as session:
+            if await AdminRepository(session).is_guild_restricted(guild_id):
+                return None
 
     return bot.get_guild(guild_id)
 
@@ -2256,6 +2277,7 @@ async def get_admin_guilds(request: web.Request) -> web.Response:
     guild_payload: list[dict[str, Any]] = []
     user_id = _session_user_id(request) or 0
     async with database.session() as session:
+        admin_repo = AdminRepository(session)
         premium_repo = PremiumRepository(session)
         guild_repo = GuildRepository(session)
         notification_repo = NotificationSubscriptionRepository(session)
@@ -2273,6 +2295,7 @@ async def get_admin_guilds(request: web.Request) -> web.Response:
             open_tickets = await ticket_repo.get_active_tickets_for_guild(guild.id)
             last_entries = await audit_log_repo.list_for_guild(guild.id, limit=1)
             last_activity = last_entries[0] if last_entries else None
+            restriction = await admin_repo.get_restriction(guild.id)
             guild_payload.append(
                 _serialize_admin_guild(
                     guild,
@@ -2286,6 +2309,7 @@ async def get_admin_guilds(request: web.Request) -> web.Response:
                     open_ticket_count=len(open_tickets),
                     last_activity=last_activity,
                     guild_record=guild_record,
+                    restriction=restriction,
                 )
             )
 
@@ -2333,11 +2357,14 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
 
     database: DatabaseSessionManager = request.app["database"]
     async with database.session() as session:
+        admin_repo = AdminRepository(session)
         premium_repo = PremiumRepository(session)
         guild_repo = GuildRepository(session)
         notification_repo = NotificationSubscriptionRepository(session)
         ticket_repo = TicketRepository(session)
         audit_log_repo = AuditLogRepository(session)
+        previous_subscription = await premium_repo.get_active_subscription(guild.id)
+        previous_plan = previous_subscription.plan if previous_subscription is not None else "free"
         await premium_repo.set_plan(
             guild.id,
             plan,
@@ -2353,6 +2380,18 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
         open_tickets = await ticket_repo.get_active_tickets_for_guild(guild.id)
         last_entries = await audit_log_repo.list_for_guild(guild.id, limit=1)
         last_activity = last_entries[0] if last_entries else None
+        restriction = await admin_repo.get_restriction(guild.id)
+        await admin_repo.add_action(
+            action_type="premium_updated",
+            actor_user_id=_session_user_id(request) or 0,
+            guild_id=guild.id,
+            summary=f"Premium fuer {guild.name}: {previous_plan} -> {current_plan}",
+            details={
+                "previous_plan": previous_plan,
+                "plan": current_plan,
+                "expires_at": premium_subscription.expires_at.isoformat() if premium_subscription and premium_subscription.expires_at else None,
+            },
+        )
 
     owner_member = guild.get_member(guild.owner_id)
     owner_name = owner_member.display_name if owner_member is not None else f"User {guild.owner_id}"
@@ -2371,9 +2410,252 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
                 open_ticket_count=len(open_tickets),
                 last_activity=last_activity,
                 guild_record=guild_record,
+                restriction=restriction,
             ),
         }
     )
+
+
+def _serialize_admin_action(entry) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "action_type": entry.action_type,
+        "actor_user_id": str(entry.actor_user_id),
+        "guild_id": str(entry.guild_id) if entry.guild_id else None,
+        "summary": entry.summary,
+        "details": _decode_details(entry.details_json),
+        "created_at": entry.created_at.isoformat() if entry.created_at else None,
+    }
+
+
+def _serialize_announcement(entry) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "title": entry.title,
+        "message": entry.message,
+        "target_scope": entry.target_scope,
+        "guild_id": str(entry.guild_id) if entry.guild_id else None,
+        "created_by_user_id": str(entry.created_by_user_id),
+        "status": entry.status,
+        "sent_count": entry.sent_count,
+        "failed_count": entry.failed_count,
+        "created_at": entry.created_at.isoformat() if entry.created_at else None,
+        "completed_at": entry.completed_at.isoformat() if entry.completed_at else None,
+    }
+
+
+async def get_admin_guild_history(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    guild_id = int(request.match_info["guild_id"])
+    bot = request.app["bot"]
+    if bot is None or bot.get_guild(guild_id) is None:
+        return web.json_response({"error": "guild_not_found"}, status=404)
+
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        premium_entries = await PremiumRepository(session).list_history(guild_id)
+        actions = await AdminRepository(session).list_actions(limit=50, guild_id=guild_id)
+    return web.json_response({
+        "premium": [
+            {
+                "id": entry.id,
+                "plan": entry.plan,
+                "status": entry.status,
+                "source": entry.source,
+                "expires_at": entry.expires_at.isoformat() if entry.expires_at else None,
+                "created_at": entry.created_at.isoformat() if entry.created_at else None,
+            }
+            for entry in premium_entries
+        ],
+        "actions": [_serialize_admin_action(entry) for entry in actions],
+    })
+
+
+async def update_admin_guild_restriction(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    bot = request.app["bot"]
+    guild_id = int(request.match_info["guild_id"])
+    guild = bot.get_guild(guild_id) if bot is not None else None
+    if guild is None:
+        return web.json_response({"error": "guild_not_found"}, status=404)
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError:
+        return web.json_response({"error": "invalid_json"}, status=400)
+
+    active = bool(payload.get("active"))
+    reason = str(payload.get("reason") or "").strip()
+    if active and not reason:
+        return web.json_response({"error": "reason_required"}, status=400)
+    if len(reason) > 1000:
+        return web.json_response({"error": "reason_too_long"}, status=400)
+
+    expires_at = None
+    raw_expires_at = str(payload.get("expires_at") or "").strip()
+    if active and raw_expires_at:
+        try:
+            expires_at = datetime.fromisoformat(raw_expires_at.replace("Z", "+00:00"))
+        except ValueError:
+            return web.json_response({"error": "invalid_expiration"}, status=400)
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        expires_at = expires_at.astimezone(timezone.utc)
+        if expires_at <= datetime.now(timezone.utc):
+            return web.json_response({"error": "expiration_must_be_in_future"}, status=400)
+
+    actor_user_id = _session_user_id(request) or 0
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        await GuildRepository(session).ensure_guild(guild_id, bot.settings.default_language)
+        admin_repo = AdminRepository(session)
+        restriction = await admin_repo.set_restriction(
+            guild_id,
+            active=active,
+            reason=reason or None,
+            expires_at=expires_at,
+            actor_user_id=actor_user_id,
+        )
+        await admin_repo.add_action(
+            action_type="guild_restricted" if active else "guild_reactivated",
+            actor_user_id=actor_user_id,
+            guild_id=guild_id,
+            summary=f"{guild.name} wurde {'deaktiviert' if active else 'reaktiviert'}",
+            details={"reason": reason or None, "expires_at": expires_at.isoformat() if expires_at else None},
+        )
+    bot.set_guild_blocked(guild_id, active, expires_at)
+    return web.json_response({
+        "updated": True,
+        "restriction": {
+            "active": restriction.active,
+            "reason": restriction.reason,
+            "expires_at": restriction.expires_at.isoformat() if restriction.expires_at else None,
+            "updated_at": restriction.updated_at.isoformat() if restriction.updated_at else None,
+        },
+    })
+
+
+async def get_admin_actions(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    limit = _parse_positive_int(request.query.get("limit"), 50, minimum=1, maximum=200)
+    guild_id = None
+    if request.query.get("guild_id"):
+        try:
+            guild_id = int(request.query["guild_id"])
+        except ValueError:
+            return web.json_response({"error": "invalid_guild_id"}, status=400)
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        actions = await AdminRepository(session).list_actions(limit=limit, guild_id=guild_id)
+    return web.json_response({"items": [_serialize_admin_action(entry) for entry in actions]})
+
+
+async def get_admin_announcements(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        entries = await AdminRepository(session).list_announcements(limit=25)
+    return web.json_response({"items": [_serialize_announcement(entry) for entry in entries]})
+
+
+def _announcement_channel(guild: discord.Guild, settings) -> discord.TextChannel | None:
+    candidates: list[discord.TextChannel] = []
+    configured = guild.get_channel(settings.info_channel_id) if settings and settings.info_channel_id else None
+    if isinstance(configured, discord.TextChannel):
+        candidates.append(configured)
+    if guild.system_channel is not None and guild.system_channel not in candidates:
+        candidates.append(guild.system_channel)
+    candidates.extend(channel for channel in guild.text_channels if channel not in candidates)
+    bot_member = guild.me
+    if bot_member is None:
+        return None
+    for channel in candidates:
+        permissions = channel.permissions_for(bot_member)
+        if permissions.view_channel and permissions.send_messages and permissions.embed_links:
+            return channel
+    return None
+
+
+async def create_admin_announcement(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    bot = request.app["bot"]
+    if bot is None:
+        return web.json_response({"error": "bot_unavailable"}, status=503)
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError:
+        return web.json_response({"error": "invalid_json"}, status=400)
+
+    title = str(payload.get("title") or "").strip()
+    message = str(payload.get("message") or "").strip()
+    target_scope = str(payload.get("target_scope") or "all").strip().lower()
+    if not title or len(title) > 255:
+        return web.json_response({"error": "invalid_title"}, status=400)
+    if not message or len(message) > 4000:
+        return web.json_response({"error": "invalid_message"}, status=400)
+    if target_scope not in {"all", "guild"}:
+        return web.json_response({"error": "invalid_target_scope"}, status=400)
+    guild_id = None
+    if target_scope == "guild":
+        try:
+            guild_id = int(payload.get("guild_id"))
+        except (TypeError, ValueError):
+            return web.json_response({"error": "invalid_guild_id"}, status=400)
+        if bot.get_guild(guild_id) is None:
+            return web.json_response({"error": "guild_not_found"}, status=404)
+
+    actor_user_id = _session_user_id(request) or 0
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        if guild_id is not None:
+            await GuildRepository(session).ensure_guild(guild_id, bot.settings.default_language)
+        admin_repo = AdminRepository(session)
+        announcement = await admin_repo.create_announcement(
+            title=title,
+            message=message,
+            target_scope=target_scope,
+            guild_id=guild_id,
+            actor_user_id=actor_user_id,
+        )
+
+    targets = [bot.get_guild(guild_id)] if guild_id else list(bot.guilds)
+    sent_count = 0
+    failed_count = 0
+    embed = discord.Embed(title=title, description=message, color=discord.Color.blue(), timestamp=datetime.now(timezone.utc))
+    embed.set_footer(text="Rysio Ankuendigung")
+    for guild in targets:
+        if guild is None:
+            failed_count += 1
+            continue
+        async with database.session() as session:
+            settings = await GuildRepository(session).get_settings(guild.id)
+        channel = _announcement_channel(guild, settings)
+        if channel is None:
+            failed_count += 1
+            continue
+        try:
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            sent_count += 1
+        except discord.HTTPException:
+            failed_count += 1
+
+    async with database.session() as session:
+        admin_repo = AdminRepository(session)
+        stored = await session.get(AdminAnnouncement, announcement.id)
+        if stored is not None:
+            await admin_repo.complete_announcement(stored, sent_count=sent_count, failed_count=failed_count)
+        await admin_repo.add_action(
+            action_type="announcement_sent",
+            actor_user_id=actor_user_id,
+            guild_id=guild_id,
+            summary=f"Ankuendigung '{title}' gesendet: {sent_count} erfolgreich, {failed_count} fehlgeschlagen",
+            details={"target_scope": target_scope, "sent_count": sent_count, "failed_count": failed_count},
+        )
+    return web.json_response({"created": True, "sent_count": sent_count, "failed_count": failed_count})
 
 
 async def get_admin_system_status(request: web.Request) -> web.Response:
@@ -2458,7 +2740,12 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/panel/session", get_panel_session)
     app.router.add_get("/api/admin/guilds", get_admin_guilds)
     app.router.add_get("/api/admin/system-status", get_admin_system_status)
+    app.router.add_get("/api/admin/actions", get_admin_actions)
+    app.router.add_get("/api/admin/announcements", get_admin_announcements)
+    app.router.add_post("/api/admin/announcements", create_admin_announcement)
+    app.router.add_get("/api/admin/guilds/{guild_id:\\d+}/history", get_admin_guild_history)
     app.router.add_put("/api/admin/guilds/{guild_id:\\d+}/premium", update_admin_guild_premium)
+    app.router.add_put("/api/admin/guilds/{guild_id:\\d+}/restriction", update_admin_guild_restriction)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/logs", get_guild_logs)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/overview", get_guild_overview)
     app.router.add_put("/api/guilds/{guild_id:\\d+}/branding", save_guild_branding)

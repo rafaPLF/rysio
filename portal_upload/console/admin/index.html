@@ -40,8 +40,8 @@
         linear-gradient(180deg, #2d333b 0%, #313841 100%);
     }
 
-    button, select, input, a { font: inherit; }
-    button, select, input {
+    button, select, input, textarea, a { font: inherit; }
+    button, select, input, textarea {
       width: 100%;
       min-height: 48px;
       padding: 12px 14px;
@@ -50,6 +50,7 @@
       color: var(--text);
       background: rgba(43, 50, 60, 0.98);
     }
+    textarea { min-height: 130px; resize: vertical; }
     button {
       cursor: pointer;
       font-weight: 700;
@@ -161,9 +162,18 @@
     .premium-control { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
     .premium-control input { max-width: 320px; }
     .problem-list { margin: 8px 0 0; padding-left: 18px; color: var(--danger); font-size: 13px; }
+    .split-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+    .subcard { padding: 18px; border-radius: 20px; border: 1px solid var(--border); background: rgba(43, 50, 60, 0.7); }
+    .form-grid { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 10px; }
+    .history-list { display: grid; gap: 8px; margin-top: 14px; max-height: 360px; overflow: auto; }
+    .history-item { padding: 11px 13px; border-radius: 14px; border: 1px solid var(--border); background: rgba(35, 42, 51, 0.68); }
+    .history-item strong { display: block; font-size: 13px; }
+    .history-item span { display: block; color: var(--muted); font-size: 11px; margin-top: 4px; }
+    .restriction-control { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+    .restriction-active { border-color: rgba(255, 133, 133, 0.45); box-shadow: inset 0 0 0 1px rgba(255, 133, 133, 0.08); }
 
     @media (max-width: 800px) {
-      .server-layout, .metrics, .health-grid, .filter-grid { grid-template-columns: 1fr; }
+      .server-layout, .metrics, .health-grid, .filter-grid, .split-grid, .form-grid { grid-template-columns: 1fr; }
       .server-meta { grid-template-columns: 1fr; }
       .page { width: min(100% - 18px, 1240px); margin-top: 9px; }
       .topbar, .card { border-radius: 18px; }
@@ -251,6 +261,44 @@
           <div id="guildDetail"><div class="empty">Wähle links einen Server aus.</div></div>
         </div>
       </section>
+
+      <section class="card">
+        <h2>Globale Ankündigungen</h2>
+        <p class="muted">Sende eine Rysio-Nachricht an alle Bot-Server oder gezielt an einen Server.</p>
+        <div class="split-grid" style="margin-top:18px;">
+          <div class="subcard">
+            <div class="form-grid">
+              <div>
+                <label for="announcementScope">Ziel</label>
+                <select id="announcementScope">
+                  <option value="all">Alle Server</option>
+                  <option value="guild">Ein Server</option>
+                </select>
+              </div>
+              <div>
+                <label for="announcementGuild">Server</label>
+                <select id="announcementGuild" disabled><option value="">Server auswählen</option></select>
+              </div>
+            </div>
+            <label for="announcementTitle" style="margin-top:14px;">Titel</label>
+            <input id="announcementTitle" maxlength="255" placeholder="Wichtige Rysio-Ankündigung">
+            <label for="announcementMessage" style="margin-top:14px;">Nachricht</label>
+            <textarea id="announcementMessage" maxlength="4000" placeholder="Deine Nachricht an die Server..."></textarea>
+            <button type="button" id="sendAnnouncement" style="margin-top:12px;">Ankündigung senden</button>
+            <p class="status" id="announcementStatus">Bereit.</p>
+          </div>
+          <div class="subcard">
+            <h3>Versandverlauf</h3>
+            <div class="history-list" id="announcementHistory"><div class="empty">Noch keine Ankündigungen geladen.</div></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Owner-Audit-Log</h2>
+        <p class="muted">Premium-Änderungen, Sperren und Ankündigungen werden hier protokolliert.</p>
+        <div class="history-list" id="globalAuditLog"><div class="empty">Audit-Log wird geladen...</div></div>
+      </section>
     </div>
   </main>
 
@@ -278,6 +326,14 @@
     const guildSearch = document.getElementById("guildSearch");
     const planFilter = document.getElementById("planFilter");
     const healthFilter = document.getElementById("healthFilter");
+    const announcementScope = document.getElementById("announcementScope");
+    const announcementGuild = document.getElementById("announcementGuild");
+    const announcementTitle = document.getElementById("announcementTitle");
+    const announcementMessage = document.getElementById("announcementMessage");
+    const sendAnnouncement = document.getElementById("sendAnnouncement");
+    const announcementStatus = document.getElementById("announcementStatus");
+    const announcementHistory = document.getElementById("announcementHistory");
+    const globalAuditLog = document.getElementById("globalAuditLog");
 
     let sessionToken = "";
     let adminGuilds = [];
@@ -387,7 +443,7 @@
 
     async function loadAdminDashboard() {
       refreshButton.disabled = true;
-      await Promise.all([loadAdminGuilds(), loadSystemStatus()]);
+      await Promise.all([loadAdminGuilds(), loadSystemStatus(), loadAnnouncements(), loadGlobalAuditLog()]);
       refreshButton.disabled = false;
     }
 
@@ -423,6 +479,35 @@
       }
     }
 
+    async function loadAnnouncements() {
+      try {
+        const payload = await fetchJson(`${API_BASE_URL}/api/admin/announcements`, { headers: authHeaders() });
+        const items = payload.items || [];
+        announcementHistory.innerHTML = items.length ? items.map((entry) => `
+          <div class="history-item">
+            <strong>${escapeHtml(entry.title)}</strong>
+            <span>${entry.target_scope === "all" ? "Alle Server" : `Server ${escapeHtml(entry.guild_id)}`} · ${escapeHtml(entry.status)} · ${entry.sent_count} gesendet / ${entry.failed_count} fehlgeschlagen</span>
+            <span>${escapeHtml(formatDateTime(entry.created_at))}</span>
+          </div>`).join("") : '<div class="empty">Noch keine Ankündigungen gesendet.</div>';
+      } catch (error) {
+        announcementHistory.innerHTML = `<div class="empty">Verlauf nicht verfügbar: ${escapeHtml(error.message)}</div>`;
+      }
+    }
+
+    async function loadGlobalAuditLog() {
+      try {
+        const payload = await fetchJson(`${API_BASE_URL}/api/admin/actions?limit=75`, { headers: authHeaders() });
+        const items = payload.items || [];
+        globalAuditLog.innerHTML = items.length ? items.map((entry) => `
+          <div class="history-item">
+            <strong>${escapeHtml(entry.summary)}</strong>
+            <span>${escapeHtml(entry.action_type)}${entry.guild_id ? ` · Server ${escapeHtml(entry.guild_id)}` : ""} · ${escapeHtml(formatDateTime(entry.created_at))}</span>
+          </div>`).join("") : '<div class="empty">Noch keine Owner-Aktionen protokolliert.</div>';
+      } catch (error) {
+        globalAuditLog.innerHTML = `<div class="empty">Audit-Log nicht verfügbar: ${escapeHtml(error.message)}</div>`;
+      }
+    }
+
     function formatDuration(totalSeconds) {
       const seconds = Math.max(0, Number(totalSeconds) || 0);
       const days = Math.floor(seconds / 86400);
@@ -433,13 +518,24 @@
 
     function renderGuildOptions() {
       const selected = guildSelect.value;
+      const selectedAnnouncementGuild = announcementGuild.value;
       guildSelect.innerHTML = '<option value="">Server auswählen</option>';
       const visibleGuilds = getFilteredGuilds();
       for (const guild of visibleGuilds) {
         const option = document.createElement("option");
         option.value = String(guild.id);
-        option.textContent = `${guild.name} (${guild.plan === "premium" ? "Premium" : "Free"})`;
+        option.textContent = `${guild.name} (${guild.restriction?.active ? "Gesperrt" : (guild.plan === "premium" ? "Premium" : "Free")})`;
         guildSelect.appendChild(option);
+      }
+      announcementGuild.innerHTML = '<option value="">Server auswählen</option>';
+      for (const guild of adminGuilds) {
+        const option = document.createElement("option");
+        option.value = String(guild.id);
+        option.textContent = guild.name;
+        announcementGuild.appendChild(option);
+      }
+      if (selectedAnnouncementGuild && adminGuilds.some((guild) => String(guild.id) === selectedAnnouncementGuild)) {
+        announcementGuild.value = selectedAnnouncementGuild;
       }
       if (selected && visibleGuilds.some((guild) => String(guild.id) === selected)) guildSelect.value = selected;
       statusText.textContent = `${visibleGuilds.length} von ${adminGuilds.length} Servern sichtbar.`;
@@ -450,7 +546,7 @@
       const query = guildSearch.value.trim().toLowerCase();
       return adminGuilds.filter((guild) => {
         const haystack = [guild.name, guild.id, guild.owner_name, guild.owner_id].join(" ").toLowerCase();
-        const hasIssues = !guild.bot_state?.available || !guild.bot_state?.bot_member_present || !guild.bot_state?.permissions_ok;
+        const hasIssues = guild.restriction?.active || !guild.bot_state?.available || !guild.bot_state?.bot_member_present || !guild.bot_state?.permissions_ok;
         if (query && !haystack.includes(query)) return false;
         if (planFilter.value !== "all" && guild.plan !== planFilter.value) return false;
         if (healthFilter.value === "issues" && !hasIssues) return false;
@@ -486,13 +582,13 @@
         ? `<ul class="problem-list">${missingPermissions.map((permission) => `<li>${escapeHtml(permission)}</li>`).join("")}</ul>`
         : '<strong style="color:var(--green);">Alle benötigten Berechtigungen vorhanden</strong>';
       guildDetail.innerHTML = `
-        <article class="server-card">
+        <article class="server-card ${guild.restriction?.active ? "restriction-active" : ""}">
           <div class="server-head">
             <div>
               <h3>${escapeHtml(guild.name)}</h3>
               <p class="muted small" style="margin-top:4px;">Owner: ${escapeHtml(guild.owner_name)} · ${escapeHtml(guild.member_count ?? "-")} Mitglieder</p>
             </div>
-            <span class="plan-tag">${guild.plan === "premium" ? "Premium" : "Free"}</span>
+            <span class="plan-tag">${guild.restriction?.active ? "Gesperrt" : (guild.plan === "premium" ? "Premium" : "Free")}</span>
           </div>
           <div class="server-meta">
             <div>Guild ID<br><strong>${escapeHtml(guild.id)}</strong></div>
@@ -520,11 +616,55 @@
               <button type="button" class="danger" data-plan="free">Auf Free setzen</button>
             </div>
           </div>
+          <div class="restriction-control">
+            <h3>Server-Zugriff</h3>
+            <p class="muted small" style="margin-top:5px;">Eine Sperre stoppt Commands, Buttons, automatische Features und den Kunden-Zugriff in der Console.</p>
+            <label for="restrictionReason" style="margin-top:14px;">Grund</label>
+            <input id="restrictionReason" maxlength="1000" placeholder="z. B. Missbrauch oder offene Zahlung" value="${escapeHtml(guild.restriction?.reason || "")}">
+            <label for="restrictionExpiry" style="margin-top:14px;">Sperre bis (leer = unbegrenzt)</label>
+            <input id="restrictionExpiry" type="datetime-local">
+            <div class="button-row">
+              <button type="button" class="danger" id="restrictGuild">Server deaktivieren</button>
+              <button type="button" id="reactivateGuild">Server reaktivieren</button>
+            </div>
+          </div>
+          <div class="restriction-control">
+            <h3>Server-Verlauf</h3>
+            <div class="history-list" id="guildHistory"><div class="empty">Verlauf wird geladen...</div></div>
+          </div>
         </article>`;
       const expiryInput = document.getElementById("premiumExpiry");
       if (expiryInput && guild.premium_expires_at) expiryInput.value = toLocalDateTimeInput(guild.premium_expires_at);
+      const restrictionExpiry = document.getElementById("restrictionExpiry");
+      if (restrictionExpiry && guild.restriction?.expires_at) restrictionExpiry.value = toLocalDateTimeInput(guild.restriction.expires_at);
       for (const button of guildDetail.querySelectorAll("[data-plan]")) {
         button.addEventListener("click", () => updatePremium(guild.id, button.dataset.plan));
+      }
+      document.getElementById("restrictGuild").addEventListener("click", () => updateRestriction(guild.id, true));
+      document.getElementById("reactivateGuild").addEventListener("click", () => updateRestriction(guild.id, false));
+      loadGuildHistory(guild.id);
+    }
+
+    async function loadGuildHistory(guildId) {
+      const container = document.getElementById("guildHistory");
+      if (!container) return;
+      try {
+        const payload = await fetchJson(`${API_BASE_URL}/api/admin/guilds/${guildId}/history`, { headers: authHeaders() });
+        const premium = (payload.premium || []).map((entry) => ({
+          title: `Premium: ${entry.plan} (${entry.status})`,
+          meta: `${formatDateTime(entry.created_at)}${entry.expires_at ? ` · bis ${formatDateTime(entry.expires_at)}` : ""}`,
+          timestamp: entry.created_at,
+        }));
+        const actions = (payload.actions || []).map((entry) => ({
+          title: entry.summary,
+          meta: formatDateTime(entry.created_at),
+          timestamp: entry.created_at,
+        }));
+        const items = [...actions, ...premium].sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+        container.innerHTML = items.length ? items.slice(0, 30).map((entry) => `
+          <div class="history-item"><strong>${escapeHtml(entry.title)}</strong><span>${escapeHtml(entry.meta)}</span></div>`).join("") : '<div class="empty">Noch kein Verlauf vorhanden.</div>';
+      } catch (error) {
+        container.innerHTML = `<div class="empty">Verlauf nicht verfügbar: ${escapeHtml(error.message)}</div>`;
       }
     }
 
@@ -550,10 +690,80 @@
         await loadAdminGuilds();
         guildSelect.value = String(guildId);
         renderSelectedGuild();
+        await loadGlobalAuditLog();
         statusText.textContent = `Server wurde auf ${plan === "premium" ? "Premium" : "Free"} gesetzt.`;
       } catch (error) {
         statusText.textContent = `Premium-Status konnte nicht geändert werden: ${error.message}`;
         buttons.forEach((button) => { button.disabled = false; });
+      }
+    }
+
+    async function updateRestriction(guildId, active) {
+      const reason = document.getElementById("restrictionReason")?.value.trim() || "";
+      const expiryValue = document.getElementById("restrictionExpiry")?.value || "";
+      if (active && !reason) {
+        statusText.textContent = "Bitte gib zuerst einen Grund für die Deaktivierung ein.";
+        return;
+      }
+      const action = active ? "deaktivieren" : "reaktivieren";
+      if (!window.confirm(`Möchtest du diesen Server wirklich ${action}?`)) return;
+      const buttons = [...guildDetail.querySelectorAll("button")];
+      buttons.forEach((button) => { button.disabled = true; });
+      statusText.textContent = `Server wird ${active ? "deaktiviert" : "reaktiviert"}...`;
+      try {
+        const expiresAt = active && expiryValue ? new Date(expiryValue).toISOString() : null;
+        await fetchJson(`${API_BASE_URL}/api/admin/guilds/${guildId}/restriction`, {
+          method: "PUT",
+          headers: { ...authHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({ active, reason, expires_at: expiresAt }),
+        });
+        await loadAdminGuilds();
+        guildSelect.value = String(guildId);
+        renderSelectedGuild();
+        await loadGlobalAuditLog();
+        statusText.textContent = `Server wurde ${active ? "deaktiviert" : "reaktiviert"}.`;
+      } catch (error) {
+        statusText.textContent = `Server-Zugriff konnte nicht geändert werden: ${error.message}`;
+        buttons.forEach((button) => { button.disabled = false; });
+      }
+    }
+
+    async function submitAnnouncement() {
+      const targetScope = announcementScope.value;
+      const guildId = announcementGuild.value;
+      const title = announcementTitle.value.trim();
+      const message = announcementMessage.value.trim();
+      if (targetScope === "guild" && !guildId) {
+        announcementStatus.textContent = "Bitte wähle einen Ziel-Server aus.";
+        return;
+      }
+      if (!title || !message) {
+        announcementStatus.textContent = "Titel und Nachricht dürfen nicht leer sein.";
+        return;
+      }
+      const targetLabel = targetScope === "all" ? `alle ${adminGuilds.length} Bot-Server` : "den ausgewählten Server";
+      if (!window.confirm(`Ankündigung wirklich an ${targetLabel} senden?`)) return;
+      sendAnnouncement.disabled = true;
+      announcementStatus.textContent = "Ankündigung wird gesendet...";
+      try {
+        const payload = await fetchJson(`${API_BASE_URL}/api/admin/announcements`, {
+          method: "POST",
+          headers: { ...authHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title,
+            message,
+            target_scope: targetScope,
+            guild_id: targetScope === "guild" ? guildId : null,
+          }),
+        });
+        announcementStatus.textContent = `${payload.sent_count} Server erreicht, ${payload.failed_count} fehlgeschlagen.`;
+        announcementTitle.value = "";
+        announcementMessage.value = "";
+        await Promise.all([loadAnnouncements(), loadGlobalAuditLog()]);
+      } catch (error) {
+        announcementStatus.textContent = `Ankündigung konnte nicht gesendet werden: ${error.message}`;
+      } finally {
+        sendAnnouncement.disabled = false;
       }
     }
 
@@ -572,6 +782,10 @@
     guildSearch.addEventListener("input", renderGuildOptions);
     planFilter.addEventListener("change", renderGuildOptions);
     healthFilter.addEventListener("change", renderGuildOptions);
+    announcementScope.addEventListener("change", () => {
+      announcementGuild.disabled = announcementScope.value !== "guild";
+    });
+    sendAnnouncement.addEventListener("click", submitAnnouncement);
 
     loadSessionToken();
     loadSession();

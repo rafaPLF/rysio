@@ -113,6 +113,8 @@ class StatsService:
         return removed
 
     async def refresh_guild(self, bot: discord.Client, guild: discord.Guild) -> int:
+        if getattr(bot, "is_guild_blocked", lambda _guild_id: False)(guild.id):
+            return 0
         async with bot.database.session() as session:  # type: ignore[attr-defined]
             repo = StatChannelRepository(session)
             entries = await repo.list_for_guild(guild.id)

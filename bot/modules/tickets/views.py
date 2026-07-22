@@ -255,6 +255,11 @@ class TicketCategorySelectView(discord.ui.View):
         super().__init__(timeout=180)
         self.add_item(TicketCategorySelect(panel, categories, selected_topic=selected_topic))
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        from bot.utils.access import allow_guild_interaction
+
+        return await allow_guild_interaction(interaction)
+
 
 class TicketTopicSelect(discord.ui.Select):
     def __init__(self, panel, topics: list[str], categories: list[discord.CategoryChannel]) -> None:
@@ -346,10 +351,20 @@ class TicketTopicSelectView(discord.ui.View):
         super().__init__(timeout=180)
         self.add_item(TicketTopicSelect(panel, topics, categories))
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        from bot.utils.access import allow_guild_interaction
+
+        return await allow_guild_interaction(interaction)
+
 
 class TicketCreateView(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        from bot.utils.access import allow_guild_interaction
+
+        return await allow_guild_interaction(interaction)
 
     @discord.ui.button(label="Ticket erstellen", style=discord.ButtonStyle.green, custom_id="tickets:create")
     async def create_ticket(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
@@ -421,6 +436,11 @@ class TicketCreateView(discord.ui.View):
 class TicketManageView(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        from bot.utils.access import allow_guild_interaction
+
+        return await allow_guild_interaction(interaction)
 
     async def _has_staff_access(self, interaction: discord.Interaction) -> bool:
         if interaction.guild is None:

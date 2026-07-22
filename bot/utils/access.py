@@ -43,3 +43,21 @@ async def can_use_moderation(bot: discord.Client, user: discord.abc.User, guild_
     if not role_ids:
         return False
     return any(role.id in role_ids for role in user.roles)
+
+
+def is_guild_blocked(bot: discord.Client, guild_id: int | None) -> bool:
+    if guild_id is None:
+        return False
+    checker = getattr(bot, "is_guild_blocked", None)
+    return bool(checker and checker(guild_id))
+
+
+async def allow_guild_interaction(interaction: discord.Interaction) -> bool:
+    if not is_guild_blocked(interaction.client, interaction.guild_id):
+        return True
+    if not interaction.response.is_done():
+        await interaction.response.send_message(
+            "Rysio ist auf diesem Server voruebergehend deaktiviert. Bitte wende dich an den Server-Owner.",
+            ephemeral=True,
+        )
+    return False

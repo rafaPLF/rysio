@@ -1,3 +1,4 @@
+from bot.database.models.admin import AdminActionLog, AdminAnnouncement, GuildRestriction
 from bot.database.models.audit_log import AuditLog
 from bot.database.models.guild import Guild
 from bot.database.models.guild_settings import GuildSettings
@@ -12,8 +13,11 @@ from bot.database.models.ticket import Ticket, TicketNote, TicketPanel
 from bot.database.models.verification import VerificationSettings
 
 __all__ = [
+    "AdminActionLog",
+    "AdminAnnouncement",
     "AuditLog",
     "Guild",
+    "GuildRestriction",
     "GuildSettings",
     "LFGPost",
     "ModerationCase",

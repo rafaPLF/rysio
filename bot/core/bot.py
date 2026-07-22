@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot.config.settings import Settings, get_settings
@@ -20,6 +22,19 @@ from bot.modules.tickets.service import TicketService
 from bot.modules.verification.service import VerificationService
 
 logger = logging.getLogger(__name__)
+
+
+class RysioCommandTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        checker = getattr(self.client, "is_guild_blocked", None)
+        if interaction.guild_id is None or checker is None or not checker(interaction.guild_id):
+            return True
+        if not interaction.response.is_done():
+            await interaction.response.send_message(
+                "Rysio ist auf diesem Server voruebergehend deaktiviert. Bitte wende dich an den Server-Owner.",
+                ephemeral=True,
+            )
+        return False
 
 
 class DCBot(commands.Bot):
@@ -44,7 +59,7 @@ class DCBot(commands.Bot):
         intents.message_content = settings.enable_message_content_intent
         intents.voice_states = True
 
-        super().__init__(command_prefix=settings.bot_prefix, intents=intents)
+        super().__init__(command_prefix=settings.bot_prefix, intents=intents, tree_cls=RysioCommandTree)
 
         self.settings = settings
         self.database = database
@@ -59,9 +74,50 @@ class DCBot(commands.Bot):
         self.web_api = WebApiServer(settings, database, bot=self)
         self._patch_notes_checked = False
         self._guild_commands_synced = False
+        self._blocked_guilds: dict[int, datetime | None] = {}
+
+    def is_guild_blocked(self, guild_id: int) -> bool:
+        if guild_id not in self._blocked_guilds:
+            return False
+        expires_at = self._blocked_guilds[guild_id]
+        if expires_at is not None:
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at <= datetime.now(timezone.utc):
+                self._blocked_guilds.pop(guild_id, None)
+                return False
+        return True
+
+    def set_guild_blocked(self, guild_id: int, blocked: bool, expires_at: datetime | None = None) -> None:
+        if blocked:
+            self._blocked_guilds[guild_id] = expires_at
+        else:
+            self._blocked_guilds.pop(guild_id, None)
+
+    @staticmethod
+    def _event_guild_id(args: tuple[object, ...]) -> int | None:
+        for value in args:
+            guild_id = getattr(value, "guild_id", None)
+            if guild_id is not None:
+                return int(guild_id)
+            guild = getattr(value, "guild", None)
+            if guild is not None:
+                return int(guild.id)
+        return None
+
+    def dispatch(self, event_name: str, /, *args, **kwargs) -> None:
+        guild_id = self._event_guild_id(args)
+        if event_name not in {"interaction", "guild_remove"} and guild_id is not None and self.is_guild_blocked(guild_id):
+            return
+        super().dispatch(event_name, *args, **kwargs)
 
     async def setup_hook(self) -> None:
         await self.database.connect()
+        from bot.database.repositories.admin_repo import AdminRepository
+
+        async with self.database.session() as session:
+            restrictions = await AdminRepository(session).list_active_restrictions()
+            self._blocked_guilds = {entry.guild_id: entry.expires_at for entry in restrictions}
         await self.web_api.start()
         await self.owner_control.load()
         await load_extensions(self)

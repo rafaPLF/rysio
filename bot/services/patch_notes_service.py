@@ -51,6 +51,8 @@ class PatchNotesService:
             await self.publish_for_guild(bot, guild, release)
 
     async def publish_for_guild(self, bot: discord.Client, guild: discord.Guild, release: ReleaseNotes) -> None:
+        if getattr(bot, "is_guild_blocked", lambda _guild_id: False)(guild.id):
+            return
         settings = await bot.guild_config.get_settings(bot.database, guild.id)  # type: ignore[attr-defined]
         if settings is None:
             return

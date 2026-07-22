@@ -46,6 +46,16 @@ class PremiumRepository:
             return "free"
         return subscription.plan
 
+    async def list_history(self, guild_id: int, *, limit: int = 25) -> list[PremiumSubscription]:
+        query = (
+            select(PremiumSubscription)
+            .where(PremiumSubscription.guild_id == guild_id)
+            .order_by(desc(PremiumSubscription.created_at), desc(PremiumSubscription.id))
+            .limit(limit)
+        )
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
     async def set_plan(
         self,
         guild_id: int,

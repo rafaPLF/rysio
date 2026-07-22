@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import discord
 
+from bot.utils.access import allow_guild_interaction
+
 from bot.database.models.reaction_roles import ReactionRoleEntry
 
 
@@ -80,11 +82,17 @@ class ReactionRolePanelView(discord.ui.View):
         for entry in entries[:25]:
             self.add_item(ReactionRoleButton(entry))
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await allow_guild_interaction(interaction)
+
 
 class ReactionRoleManageView(discord.ui.View):
     def __init__(self, panel_id: int) -> None:
         super().__init__(timeout=600)
         self.panel_id = panel_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await allow_guild_interaction(interaction)
 
     async def _ensure_admin(self, interaction: discord.Interaction) -> bool:
         from bot.utils.access import can_manage_guild
@@ -212,6 +220,9 @@ class ReactionRoleAddView(discord.ui.View):
         super().__init__(timeout=300)
         self.add_item(ReactionRoleAddSelect(panel_id))
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await allow_guild_interaction(interaction)
+
 
 class ReactionRoleRemoveSelect(discord.ui.Select["ReactionRoleRemoveView"]):
     def __init__(self, panel_id: int, entries: list[ReactionRoleEntry]) -> None:
@@ -255,3 +266,6 @@ class ReactionRoleRemoveView(discord.ui.View):
     def __init__(self, panel_id: int, entries: list[ReactionRoleEntry]) -> None:
         super().__init__(timeout=300)
         self.add_item(ReactionRoleRemoveSelect(panel_id, entries))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await allow_guild_interaction(interaction)

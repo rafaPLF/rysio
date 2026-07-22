@@ -338,6 +338,11 @@ def _build_checklist_text(
 
 
 class RysioInfoView(discord.ui.View):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        from bot.utils.access import allow_guild_interaction
+
+        return await allow_guild_interaction(interaction)
+
     def __init__(self) -> None:
         super().__init__(timeout=None)
 
@@ -409,6 +414,11 @@ async def _set_premium_plan(bot: commands.Bot, guild_id: int, plan: str) -> None
 
 
 class RysioOwnerView(discord.ui.View):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        from bot.utils.access import allow_guild_interaction
+
+        return await allow_guild_interaction(interaction)
+
     def __init__(self) -> None:
         super().__init__(timeout=None)
 

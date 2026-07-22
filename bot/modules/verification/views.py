@@ -3,6 +3,7 @@ from __future__ import annotations
 import discord
 
 from bot.database.models.verification import VerificationSettings
+from bot.utils.access import allow_guild_interaction
 
 
 async def complete_verification(
@@ -51,6 +52,9 @@ async def complete_verification(
 class VerificationView(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await allow_guild_interaction(interaction)
 
     @discord.ui.button(label="Verifizieren", style=discord.ButtonStyle.green, custom_id="verification:confirm")
     async def verify(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
