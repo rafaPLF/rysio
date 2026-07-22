@@ -148,6 +148,26 @@
     .health-dot { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; background: var(--danger); box-shadow: 0 0 14px rgba(255, 133, 133, 0.42); }
     .health-dot.ok { background: var(--green); box-shadow: 0 0 14px rgba(123, 240, 195, 0.45); }
     .health-detail { margin-top: 7px; color: var(--muted); font-size: 12px; }
+    .resource-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    .resource-item { padding: 15px; border-radius: 16px; border: 1px solid var(--border); background: rgba(43, 50, 60, 0.7); }
+    .resource-head { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+    .resource-head span { color: var(--muted); }
+    .progress { height: 7px; margin-top: 11px; overflow: hidden; border-radius: 999px; background: rgba(16, 21, 28, 0.7); }
+    .progress > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--brand), var(--accent)); }
+    .monitor-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 16px; }
+    .monitor-list { display: grid; gap: 8px; margin-top: 14px; max-height: 430px; overflow: auto; }
+    .error-item, .activity-item { padding: 12px 14px; border-radius: 15px; border: 1px solid var(--border); background: rgba(35, 42, 51, 0.68); }
+    .error-item.resolved { opacity: 0.58; }
+    .error-head, .activity-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+    .error-head strong, .activity-head strong { font-size: 13px; }
+    .error-meta, .activity-meta { color: var(--muted); font-size: 11px; margin-top: 5px; }
+    .error-message { margin-top: 8px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .error-actions { display: flex; gap: 8px; margin-top: 10px; }
+    .error-actions button { width: auto; min-height: 36px; padding: 7px 11px; border-radius: 10px; font-size: 11px; }
+    .traceback { margin-top: 9px; padding: 10px; max-height: 180px; overflow: auto; white-space: pre-wrap; border-radius: 10px; color: #ffd0d0; background: rgba(15, 18, 24, 0.75); font: 11px/1.45 monospace; }
+    .monitor-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
+    .monitor-tools label { margin: 0; display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; }
+    .monitor-tools input { width: 18px; min-height: 18px; padding: 0; }
     .filter-grid { display: grid; grid-template-columns: minmax(0, 1fr) 150px 170px; gap: 10px; margin-bottom: 14px; }
     .server-layout { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 16px; align-items: start; }
     label { display: block; margin-bottom: 8px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; }
@@ -173,7 +193,7 @@
     .restriction-active { border-color: rgba(255, 133, 133, 0.45); box-shadow: inset 0 0 0 1px rgba(255, 133, 133, 0.08); }
 
     @media (max-width: 800px) {
-      .server-layout, .metrics, .health-grid, .filter-grid, .split-grid, .form-grid { grid-template-columns: 1fr; }
+      .server-layout, .metrics, .health-grid, .resource-grid, .monitor-grid, .filter-grid, .split-grid, .form-grid { grid-template-columns: 1fr; }
       .server-meta { grid-template-columns: 1fr; }
       .page { width: min(100% - 18px, 1240px); margin-top: 9px; }
       .topbar, .card { border-radius: 18px; }
@@ -230,10 +250,29 @@
 
       <section class="card">
         <h2>Systemstatus</h2>
-        <p class="muted">Live-Prüfung von API, Datenbank und Discord-Verbindung.</p>
+        <p class="muted">Live-Prüfung von API, Datenbank, Discord und Ubuntu-System.</p>
         <div class="health-grid" id="systemStatus" style="margin-top:16px;">
           <div class="empty wide">Systemstatus wird geladen...</div>
         </div>
+        <div class="resource-grid" id="resourceStatus"></div>
+        <p class="status small" id="hostStatus"></p>
+      </section>
+
+      <section class="monitor-grid">
+        <article class="card">
+          <h2>Fehlerzentrale</h2>
+          <p class="muted">Unerwartete Discord-, Command- und API-Fehler zentral nachvollziehen.</p>
+          <div class="monitor-tools">
+            <label><input id="showResolvedErrors" type="checkbox"> Erledigte anzeigen</label>
+            <span class="owner-tag" id="openErrorCount">0 offen</span>
+          </div>
+          <div class="monitor-list" id="errorCenter"><div class="empty">Fehler werden geladen...</div></div>
+        </article>
+        <article class="card">
+          <h2>Server-Aktivität</h2>
+          <p class="muted">Die letzten relevanten Ereignisse auf allen verbundenen Servern.</p>
+          <div class="monitor-list" id="activityFeed"><div class="empty">Aktivität wird geladen...</div></div>
+        </article>
       </section>
 
       <section class="card">
@@ -323,6 +362,12 @@
     const premiumCount = document.getElementById("premiumCount");
     const statusText = document.getElementById("statusText");
     const systemStatus = document.getElementById("systemStatus");
+    const resourceStatus = document.getElementById("resourceStatus");
+    const hostStatus = document.getElementById("hostStatus");
+    const errorCenter = document.getElementById("errorCenter");
+    const activityFeed = document.getElementById("activityFeed");
+    const showResolvedErrors = document.getElementById("showResolvedErrors");
+    const openErrorCount = document.getElementById("openErrorCount");
     const guildSearch = document.getElementById("guildSearch");
     const planFilter = document.getElementById("planFilter");
     const healthFilter = document.getElementById("healthFilter");
@@ -443,7 +488,7 @@
 
     async function loadAdminDashboard() {
       refreshButton.disabled = true;
-      await Promise.all([loadAdminGuilds(), loadSystemStatus(), loadAnnouncements(), loadGlobalAuditLog()]);
+      await Promise.all([loadAdminGuilds(), loadSystemStatus(), loadErrors(), loadActivity(), loadAnnouncements(), loadGlobalAuditLog()]);
       refreshButton.disabled = false;
     }
 
@@ -474,9 +519,72 @@
             <div class="health-head"><strong>${escapeHtml(name)}</strong><span class="health-dot ${ok ? "ok" : ""}"></span></div>
             <p class="health-detail">${escapeHtml(detail)}</p>
           </article>`).join("");
+        const system = payload.system || {};
+        const resources = [
+          ["CPU", system.cpu_percent, `${system.cpu_percent ?? "-"}%`],
+          ["Arbeitsspeicher", system.memory?.percent, `${formatBytes(system.memory?.used_bytes)} / ${formatBytes(system.memory?.total_bytes)}`],
+          ["Datenträger", system.disk?.percent, `${formatBytes(system.disk?.used_bytes)} / ${formatBytes(system.disk?.total_bytes)}`],
+          ["Bot-Prozess", system.memory?.total_bytes ? (system.process_memory_bytes / system.memory.total_bytes * 100) : 0, formatBytes(system.process_memory_bytes)],
+        ];
+        resourceStatus.innerHTML = resources.map(([name, percent, detail]) => `
+          <article class="resource-item">
+            <div class="resource-head"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(detail)}</span></div>
+            <div class="progress"><span style="width:${Math.max(0, Math.min(100, Number(percent) || 0))}%"></span></div>
+          </article>`).join("");
+        hostStatus.textContent = `${system.hostname || "Host"} · ${system.cpu_count || "-"} CPU-Kerne · Python ${system.python_version || "-"} · DB ${formatBytes(payload.database?.size_bytes)}`;
       } catch (error) {
         systemStatus.innerHTML = `<div class="empty wide">Systemstatus nicht verfügbar: ${escapeHtml(error.message)}</div>`;
+        resourceStatus.innerHTML = "";
+        hostStatus.textContent = "";
       }
+    }
+
+    function formatBytes(value) {
+      const bytes = Number(value);
+      if (!Number.isFinite(bytes) || bytes < 0) return "-";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      let size = bytes;
+      let unit = 0;
+      while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
+      return `${size >= 10 || unit === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
+    }
+
+    async function loadErrors() {
+      try {
+        const includeResolved = showResolvedErrors.checked ? "true" : "false";
+        const payload = await fetchJson(`${API_BASE_URL}/api/admin/errors?limit=100&include_resolved=${includeResolved}`, { headers: authHeaders() });
+        const items = payload.items || [];
+        openErrorCount.textContent = `${items.filter((entry) => !entry.resolved).length} offen`;
+        errorCenter.innerHTML = items.length ? items.map((entry) => `
+          <article class="error-item ${entry.resolved ? "resolved" : ""}">
+            <div class="error-head"><strong>${escapeHtml(entry.source)}</strong><span class="plan-tag">${entry.occurrence_count}x</span></div>
+            <div class="error-meta">${escapeHtml(entry.guild_name || "Systemweit")} · zuletzt ${escapeHtml(formatDateTime(entry.last_seen_at))}</div>
+            <p class="error-message">${escapeHtml(entry.message)}</p>
+            ${entry.traceback ? `<details><summary class="error-meta">Technische Details</summary><pre class="traceback">${escapeHtml(entry.traceback)}</pre></details>` : ""}
+            ${entry.resolved ? `<div class="error-meta">Erledigt ${escapeHtml(formatDateTime(entry.resolved_at))}</div>` : `<div class="error-actions"><button type="button" data-resolve-error="${entry.id}">Als erledigt markieren</button></div>`}
+          </article>`).join("") : '<div class="empty">Keine offenen Systemfehler. Alles ruhig.</div>';
+      } catch (error) {
+        errorCenter.innerHTML = `<div class="empty">Fehlerzentrale nicht verfügbar: ${escapeHtml(error.message)}</div>`;
+      }
+    }
+
+    async function loadActivity() {
+      try {
+        const payload = await fetchJson(`${API_BASE_URL}/api/admin/activity?limit=100`, { headers: authHeaders() });
+        const items = payload.items || [];
+        activityFeed.innerHTML = items.length ? items.map((entry) => `
+          <article class="activity-item">
+            <div class="activity-head"><strong>${escapeHtml(entry.guild_name)}</strong><span class="plan-tag">${escapeHtml(activityLabel(entry.event_type))}</span></div>
+            <p class="error-message">${escapeHtml(entry.summary)}</p>
+            <div class="activity-meta">${escapeHtml(formatDateTime(entry.created_at))}</div>
+          </article>`).join("") : '<div class="empty">Noch keine neue Server-Aktivität gespeichert.</div>';
+      } catch (error) {
+        activityFeed.innerHTML = `<div class="empty">Aktivität nicht verfügbar: ${escapeHtml(error.message)}</div>`;
+      }
+    }
+
+    function activityLabel(eventType) {
+      return ({ message: "Nachricht", command: "Command", member_join: "Join", member_remove: "Leave", voice: "Voice" })[eventType] || eventType;
     }
 
     async function loadAnnouncements() {
@@ -767,6 +875,21 @@
       }
     }
 
+    async function resolveSystemError(errorId, button) {
+      if (!window.confirm("Diesen Fehler als erledigt markieren?")) return;
+      button.disabled = true;
+      try {
+        await fetchJson(`${API_BASE_URL}/api/admin/errors/${errorId}/resolve`, {
+          method: "PATCH",
+          headers: authHeaders(),
+        });
+        await Promise.all([loadErrors(), loadGlobalAuditLog()]);
+      } catch (error) {
+        window.alert(`Fehler konnte nicht aktualisiert werden: ${error.message}`);
+        button.disabled = false;
+      }
+    }
+
     loginButton.addEventListener("click", () => {
       sessionStorage.setItem(OAUTH_RETURN_KEY, "/admin/");
       window.location.href = `${API_BASE_URL}/api/oauth/discord/login`;
@@ -778,6 +901,11 @@
       showLogin("Discord-Sitzung wurde lokal entfernt.");
     });
     refreshButton.addEventListener("click", loadAdminDashboard);
+    showResolvedErrors.addEventListener("change", loadErrors);
+    errorCenter.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-resolve-error]");
+      if (button) resolveSystemError(button.dataset.resolveError, button);
+    });
     guildSelect.addEventListener("change", renderSelectedGuild);
     guildSearch.addEventListener("input", renderGuildOptions);
     planFilter.addEventListener("change", renderGuildOptions);
@@ -789,6 +917,9 @@
 
     loadSessionToken();
     loadSession();
+    window.setInterval(() => {
+      if (!dashboard.classList.contains("hidden")) Promise.all([loadSystemStatus(), loadErrors(), loadActivity()]);
+    }, 60000);
   </script>
 </body>
 </html>

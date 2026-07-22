@@ -4,10 +4,16 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.database.models.admin import AdminActionLog, AdminAnnouncement, GuildRestriction
+from bot.database.models.admin import (
+    AdminActionLog,
+    AdminAnnouncement,
+    GuildActivity,
+    GuildRestriction,
+    SystemError,
+)
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -142,3 +148,93 @@ class AdminRepository:
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())
+
+    async def record_error(
+        self,
+        *,
+        source: str,
+        message: str,
+        traceback_text: str | None = None,
+        guild_id: int | None = None,
+        level: str = "error",
+    ) -> SystemError:
+        normalized_message = message.strip()[:4000] or "Unbekannter Fehler"
+        query = select(SystemError).where(
+            SystemError.source == source[:96],
+            SystemError.message == normalized_message,
+            SystemError.guild_id == guild_id,
+            SystemError.resolved.is_(False),
+        )
+        existing = (await self.session.execute(query)).scalars().first()
+        now = datetime.now(timezone.utc)
+        if existing is not None:
+            existing.occurrence_count += 1
+            existing.last_seen_at = now
+            existing.traceback_text = traceback_text[-12000:] if traceback_text else existing.traceback_text
+            await self.session.flush()
+            return existing
+
+        entry = SystemError(
+            source=source[:96],
+            level=level[:16],
+            message=normalized_message,
+            traceback_text=traceback_text[-12000:] if traceback_text else None,
+            guild_id=guild_id,
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+        self.session.add(entry)
+        await self.session.flush()
+        return entry
+
+    async def list_errors(self, *, limit: int = 100, include_resolved: bool = False) -> list[SystemError]:
+        query = select(SystemError)
+        if not include_resolved:
+            query = query.where(SystemError.resolved.is_(False))
+        query = query.order_by(desc(SystemError.last_seen_at), desc(SystemError.id)).limit(limit)
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
+    async def resolve_error(self, error_id: int, *, actor_user_id: int) -> SystemError | None:
+        entry = await self.session.get(SystemError, error_id)
+        if entry is None:
+            return None
+        entry.resolved = True
+        entry.resolved_at = datetime.now(timezone.utc)
+        entry.resolved_by_user_id = actor_user_id
+        await self.session.flush()
+        return entry
+
+    async def add_activity(
+        self,
+        *,
+        guild_id: int,
+        event_type: str,
+        summary: str,
+        user_id: int | None = None,
+        channel_id: int | None = None,
+    ) -> GuildActivity:
+        entry = GuildActivity(
+            guild_id=guild_id,
+            event_type=event_type[:64],
+            summary=summary[:255],
+            user_id=user_id,
+            channel_id=channel_id,
+        )
+        self.session.add(entry)
+        await self.session.flush()
+        return entry
+
+    async def list_activity(self, *, limit: int = 100, guild_id: int | None = None) -> list[GuildActivity]:
+        query = select(GuildActivity)
+        if guild_id is not None:
+            query = query.where(GuildActivity.guild_id == guild_id)
+        query = query.order_by(desc(GuildActivity.created_at), desc(GuildActivity.id)).limit(limit)
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
+    async def prune_monitoring_data(self, *, max_errors: int = 500, max_activity: int = 1500) -> None:
+        error_ids = select(SystemError.id).order_by(desc(SystemError.last_seen_at)).offset(max_errors)
+        activity_ids = select(GuildActivity.id).order_by(desc(GuildActivity.created_at)).offset(max_activity)
+        await self.session.execute(delete(SystemError).where(SystemError.id.in_(error_ids)))
+        await self.session.execute(delete(GuildActivity).where(GuildActivity.id.in_(activity_ids)))

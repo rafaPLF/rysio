@@ -1,4 +1,10 @@
-from bot.database.models.admin import AdminActionLog, AdminAnnouncement, GuildRestriction
+from bot.database.models.admin import (
+    AdminActionLog,
+    AdminAnnouncement,
+    GuildActivity,
+    GuildRestriction,
+    SystemError,
+)
 from bot.database.models.audit_log import AuditLog
 from bot.database.models.guild import Guild
 from bot.database.models.guild_settings import GuildSettings
@@ -17,6 +23,7 @@ __all__ = [
     "AdminAnnouncement",
     "AuditLog",
     "Guild",
+    "GuildActivity",
     "GuildRestriction",
     "GuildSettings",
     "LFGPost",
@@ -26,6 +33,7 @@ __all__ = [
     "ReactionRoleEntry",
     "ReactionRolePanel",
     "StatChannel",
+    "SystemError",
     "TempVoiceChannel",
     "Ticket",
     "TicketNote",

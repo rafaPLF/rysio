@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import asyncio
 import json
+import os
+import platform
 import re
+import shutil
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -2294,7 +2299,9 @@ async def get_admin_guilds(request: web.Request) -> web.Response:
             panel_count = await ticket_repo.count_panels_for_guild(guild.id)
             open_tickets = await ticket_repo.get_active_tickets_for_guild(guild.id)
             last_entries = await audit_log_repo.list_for_guild(guild.id, limit=1)
-            last_activity = last_entries[0] if last_entries else None
+            activity_entries = await admin_repo.list_activity(limit=1, guild_id=guild.id)
+            activity_candidates = [entry for entry in [*(last_entries[:1]), *(activity_entries[:1])] if entry is not None]
+            last_activity = max(activity_candidates, key=lambda entry: entry.created_at) if activity_candidates else None
             restriction = await admin_repo.get_restriction(guild.id)
             guild_payload.append(
                 _serialize_admin_guild(
@@ -2379,7 +2386,9 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
         panel_count = await ticket_repo.count_panels_for_guild(guild.id)
         open_tickets = await ticket_repo.get_active_tickets_for_guild(guild.id)
         last_entries = await audit_log_repo.list_for_guild(guild.id, limit=1)
-        last_activity = last_entries[0] if last_entries else None
+        activity_entries = await admin_repo.list_activity(limit=1, guild_id=guild.id)
+        activity_candidates = [entry for entry in [*(last_entries[:1]), *(activity_entries[:1])] if entry is not None]
+        last_activity = max(activity_candidates, key=lambda entry: entry.created_at) if activity_candidates else None
         restriction = await admin_repo.get_restriction(guild.id)
         await admin_repo.add_action(
             action_type="premium_updated",
@@ -2441,6 +2450,39 @@ def _serialize_announcement(entry) -> dict[str, Any]:
         "failed_count": entry.failed_count,
         "created_at": entry.created_at.isoformat() if entry.created_at else None,
         "completed_at": entry.completed_at.isoformat() if entry.completed_at else None,
+    }
+
+
+def _serialize_system_error(entry, bot) -> dict[str, Any]:
+    guild = bot.get_guild(entry.guild_id) if bot is not None and entry.guild_id else None
+    return {
+        "id": entry.id,
+        "source": entry.source,
+        "level": entry.level,
+        "message": entry.message,
+        "traceback": entry.traceback_text,
+        "guild_id": str(entry.guild_id) if entry.guild_id else None,
+        "guild_name": guild.name if guild is not None else None,
+        "occurrence_count": entry.occurrence_count,
+        "resolved": entry.resolved,
+        "first_seen_at": entry.first_seen_at.isoformat() if entry.first_seen_at else None,
+        "last_seen_at": entry.last_seen_at.isoformat() if entry.last_seen_at else None,
+        "resolved_at": entry.resolved_at.isoformat() if entry.resolved_at else None,
+    }
+
+
+def _serialize_guild_activity(entry, bot) -> dict[str, Any]:
+    guild = bot.get_guild(entry.guild_id) if bot is not None else None
+    return {
+        "id": entry.id,
+        "guild_id": str(entry.guild_id),
+        "guild_name": guild.name if guild is not None else f"Server {entry.guild_id}",
+        "guild_icon_url": str(guild.icon.url) if guild is not None and guild.icon else None,
+        "event_type": entry.event_type,
+        "summary": entry.summary,
+        "user_id": str(entry.user_id) if entry.user_id else None,
+        "channel_id": str(entry.channel_id) if entry.channel_id else None,
+        "created_at": entry.created_at.isoformat() if entry.created_at else None,
     }
 
 
@@ -2561,6 +2603,58 @@ async def get_admin_announcements(request: web.Request) -> web.Response:
     return web.json_response({"items": [_serialize_announcement(entry) for entry in entries]})
 
 
+async def get_admin_errors(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    include_resolved = request.query.get("include_resolved", "false").lower() == "true"
+    limit = _parse_positive_int(request.query.get("limit"), 100, minimum=1, maximum=250)
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        entries = await AdminRepository(session).list_errors(limit=limit, include_resolved=include_resolved)
+    return web.json_response({
+        "items": [_serialize_system_error(entry, request.app["bot"]) for entry in entries],
+    })
+
+
+async def resolve_admin_error(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    error_id = int(request.match_info["error_id"])
+    actor_user_id = _session_user_id(request) or 0
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        repo = AdminRepository(session)
+        entry = await repo.resolve_error(error_id, actor_user_id=actor_user_id)
+        if entry is None:
+            return web.json_response({"error": "error_not_found"}, status=404)
+        await repo.add_action(
+            action_type="system_error_resolved",
+            actor_user_id=actor_user_id,
+            guild_id=entry.guild_id,
+            summary=f"Systemfehler #{entry.id} als erledigt markiert",
+            details={"source": entry.source},
+        )
+    return web.json_response({"resolved": True, "id": error_id})
+
+
+async def get_admin_activity(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+    limit = _parse_positive_int(request.query.get("limit"), 100, minimum=1, maximum=250)
+    guild_id = None
+    if request.query.get("guild_id"):
+        try:
+            guild_id = int(request.query["guild_id"])
+        except ValueError:
+            return web.json_response({"error": "invalid_guild_id"}, status=400)
+    database: DatabaseSessionManager = request.app["database"]
+    async with database.session() as session:
+        entries = await AdminRepository(session).list_activity(limit=limit, guild_id=guild_id)
+    return web.json_response({
+        "items": [_serialize_guild_activity(entry, request.app["bot"]) for entry in entries],
+    })
+
+
 def _announcement_channel(guild: discord.Guild, settings) -> discord.TextChannel | None:
     candidates: list[discord.TextChannel] = []
     configured = guild.get_channel(settings.info_channel_id) if settings and settings.info_channel_id else None
@@ -2658,6 +2752,56 @@ async def create_admin_announcement(request: web.Request) -> web.Response:
     return web.json_response({"created": True, "sent_count": sent_count, "failed_count": failed_count})
 
 
+def _read_memory_status() -> dict[str, int | float | None]:
+    values: dict[str, int] = {}
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            key, raw_value = line.split(":", 1)
+            values[key] = int(raw_value.strip().split()[0]) * 1024
+    except (OSError, ValueError):
+        return {"total_bytes": None, "used_bytes": None, "percent": None}
+    total = values.get("MemTotal", 0)
+    available = values.get("MemAvailable", 0)
+    used = max(0, total - available)
+    return {
+        "total_bytes": total or None,
+        "used_bytes": used if total else None,
+        "percent": round(used / total * 100, 1) if total else None,
+    }
+
+
+def _read_process_memory_bytes() -> int | None:
+    try:
+        for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _read_cpu_ticks() -> tuple[int, int] | None:
+    try:
+        values = [int(value) for value in Path("/proc/stat").read_text(encoding="utf-8").splitlines()[0].split()[1:]]
+    except (OSError, ValueError, IndexError):
+        return None
+    idle = values[3] + (values[4] if len(values) > 4 else 0)
+    return sum(values), idle
+
+
+async def _cpu_percent() -> float | None:
+    first = _read_cpu_ticks()
+    if first is None:
+        return None
+    await asyncio.sleep(0.12)
+    second = _read_cpu_ticks()
+    if second is None:
+        return None
+    total_delta = second[0] - first[0]
+    idle_delta = second[1] - first[1]
+    return round(max(0.0, min(100.0, (total_delta - idle_delta) / total_delta * 100)), 1) if total_delta else 0.0
+
+
 async def get_admin_system_status(request: web.Request) -> web.Response:
     if not _session_is_owner(request):
         return _forbidden("owner_required")
@@ -2667,16 +2811,26 @@ async def get_admin_system_status(request: web.Request) -> web.Response:
     database_ok = False
     database_latency_ms = None
     database_error = None
+    database_size_bytes = None
     started = time.perf_counter()
     try:
         async with database.session() as session:
             await session.execute(text("SELECT 1"))
+            if database._engine.dialect.name == "postgresql":
+                database_size_bytes = int((await session.execute(text("SELECT pg_database_size(current_database())"))).scalar_one())
         database_ok = True
         database_latency_ms = round((time.perf_counter() - started) * 1000, 1)
     except Exception as exc:  # pragma: no cover - depends on external database state
         database_error = type(exc).__name__
 
     bot_ready = bool(bot is not None and bot.is_ready())
+    disk = shutil.disk_usage(Path.cwd().anchor or "/")
+    memory = _read_memory_status()
+    cpu_percent = await _cpu_percent()
+    try:
+        load_average = [round(value, 2) for value in os.getloadavg()]
+    except (AttributeError, OSError):
+        load_average = None
     return web.json_response(
         {
             "api": {
@@ -2687,6 +2841,7 @@ async def get_admin_system_status(request: web.Request) -> web.Response:
                 "ok": database_ok,
                 "latency_ms": database_latency_ms,
                 "error": database_error,
+                "size_bytes": database_size_bytes,
             },
             "discord": {
                 "ok": bot_ready,
@@ -2694,8 +2849,45 @@ async def get_admin_system_status(request: web.Request) -> web.Response:
                 "guild_count": len(bot.guilds) if bot is not None else 0,
                 "user": str(bot.user) if bot is not None and bot.user is not None else None,
             },
+            "system": {
+                "hostname": platform.node(),
+                "platform": platform.platform(),
+                "python_version": platform.python_version(),
+                "cpu_count": os.cpu_count(),
+                "cpu_percent": cpu_percent,
+                "load_average": load_average,
+                "memory": memory,
+                "process_memory_bytes": _read_process_memory_bytes(),
+                "disk": {
+                    "total_bytes": disk.total,
+                    "used_bytes": disk.used,
+                    "free_bytes": disk.free,
+                    "percent": round(disk.used / disk.total * 100, 1) if disk.total else None,
+                },
+            },
         }
     )
+
+
+@web.middleware
+async def error_capture_middleware(request: web.Request, handler):
+    try:
+        return await handler(request)
+    except web.HTTPException:
+        raise
+    except Exception as exc:
+        error_traceback = traceback.format_exc()
+        guild_match = re.search(r"/api/(?:admin/)?guilds/(\d+)", request.path)
+        guild_id = int(guild_match.group(1)) if guild_match else None
+        bot = request.app.get("bot")
+        if bot is not None:
+            await bot.record_system_error(
+                source=f"web.api.{request.method.lower()}",
+                message=f"{type(exc).__name__}: {exc}",
+                traceback_text=error_traceback,
+                guild_id=guild_id,
+            )
+        return web.json_response({"error": "internal_server_error"}, status=500)
 
 
 @web.middleware
@@ -2716,7 +2908,7 @@ async def cors_middleware(request: web.Request, handler):
 
 
 def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_origin: str = "", *, bot=None) -> web.Application:
-    app = web.Application(middlewares=[cors_middleware, auth_middleware], client_max_size=8 * 1024**2)
+    app = web.Application(middlewares=[cors_middleware, error_capture_middleware, auth_middleware], client_max_size=8 * 1024**2)
     app["database"] = database
     app["bot"] = bot
     app["api_token"] = api_token
@@ -2740,6 +2932,9 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/panel/session", get_panel_session)
     app.router.add_get("/api/admin/guilds", get_admin_guilds)
     app.router.add_get("/api/admin/system-status", get_admin_system_status)
+    app.router.add_get("/api/admin/errors", get_admin_errors)
+    app.router.add_patch("/api/admin/errors/{error_id:\\d+}/resolve", resolve_admin_error)
+    app.router.add_get("/api/admin/activity", get_admin_activity)
     app.router.add_get("/api/admin/actions", get_admin_actions)
     app.router.add_get("/api/admin/announcements", get_admin_announcements)
     app.router.add_post("/api/admin/announcements", create_admin_announcement)
