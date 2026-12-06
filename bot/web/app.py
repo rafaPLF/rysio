@@ -22,6 +22,7 @@ from bot.database.models.admin import AdminAnnouncement
 from bot.database.repositories.admin_repo import MANAGEABLE_FEATURES, AdminRepository
 from bot.database.repositories.audit_log_repo import AuditLogRepository
 from bot.database.repositories.guild_repo import GuildRepository
+from bot.database.repositories.guild_statistics_repo import GuildStatisticsRepository
 from bot.database.repositories.notification_repo import NotificationSubscriptionRepository
 from bot.database.repositories.premium_repo import PremiumRepository
 from bot.database.repositories.stat_channel_repo import StatChannelRepository
@@ -34,6 +35,7 @@ from bot.modules.notifications.service import NotificationService
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
 from bot.modules.verification.views import VerificationView
 from bot.modules.welcome.service import WELCOME_STYLE_SUKRU, send_welcome_message
+from bot.services.guild_statistics import STATISTICS_RANGES, read_statistics
 from bot.services.server_history import summarize_server_history
 from bot.utils.access import has_owner_access, has_owner_bypass
 from bot.web.founders import (
@@ -1074,6 +1076,21 @@ async def get_guild_stats(request: web.Request) -> web.Response:
         entries = await repo.list_for_guild(guild.id)
 
     return web.json_response({"stats": [_serialize_stat_channel(entry, guild) for entry in entries]})
+
+
+async def get_guild_statistics(request: web.Request) -> web.Response:
+    guild = await _get_authorized_guild(request)
+    if guild is None:
+        return _forbidden("guild_access_denied")
+    if not await _session_can_manage_guild(request, guild):
+        return _forbidden("manage_guild_required")
+
+    days = request.query.get("days", "30")
+    if days not in STATISTICS_RANGES:
+        return web.json_response({"error": "invalid_statistics_range"}, status=400)
+    async with request.app["database"].session() as session:
+        result = await read_statistics(GuildStatisticsRepository(session), guild.id, days, datetime.now(timezone.utc))
+    return web.json_response(result, headers={"Cache-Control": "no-store"})
 
 
 async def create_guild_stat(request: web.Request) -> web.Response:
@@ -3132,6 +3149,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_put("/api/guilds/{guild_id:\\d+}/branding", save_guild_branding)
     app.router.add_delete("/api/guilds/{guild_id:\\d+}/branding", delete_guild_branding)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/stats", get_guild_stats)
+    app.router.add_get("/api/guilds/{guild_id:\\d+}/stats/analytics", get_guild_statistics)
     app.router.add_post("/api/guilds/{guild_id:\\d+}/stats", create_guild_stat)
     app.router.add_post("/api/guilds/{guild_id:\\d+}/stats/refresh", refresh_guild_stats)
     app.router.add_delete("/api/guilds/{guild_id:\\d+}/stats/{channel_id:\\d+}", delete_guild_stat)

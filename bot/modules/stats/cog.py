@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import logging
+from datetime import datetime, timezone
+
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+from sqlalchemy.exc import SQLAlchemyError
 
 from bot.modules.stats.service import (
     STAT_METRIC_BOTS,
@@ -12,8 +16,10 @@ from bot.modules.stats.service import (
     STAT_METRIC_TWITCH_FOLLOWERS,
     StatsService,
 )
+from bot.services.guild_statistics import STATISTICS_UPDATE_TIMES, GuildStatisticsService, statistics_window
 from bot.utils.access import can_manage_guild
 
+logger = logging.getLogger(__name__)
 
 def _metric_choices() -> list[app_commands.Choice[str]]:
     return [
@@ -131,11 +137,14 @@ class StatsCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.service = StatsService()
+        self.statistics = GuildStatisticsService()
         self.bot.tree.add_command(StatsGroup())
         self._refresh_loop.start()
+        self._publish_statistics.start()
 
     def cog_unload(self) -> None:
         self._refresh_loop.cancel()
+        self._publish_statistics.cancel()
 
     @tasks.loop(minutes=5)
     async def _refresh_loop(self) -> None:
@@ -144,6 +153,41 @@ class StatsCog(commands.Cog):
     @_refresh_loop.before_loop
     async def _before_refresh_loop(self) -> None:
         await self.bot.wait_until_ready()
+
+    @tasks.loop(time=STATISTICS_UPDATE_TIMES)
+    async def _publish_statistics(self) -> None:
+        if not self.bot.is_ready():
+            return
+        published_at, _ = statistics_window(datetime.now(timezone.utc))
+        guild_counts = {guild.id: guild.member_count for guild in self.bot.guilds if not guild.unavailable
+                        and self.bot.is_feature_enabled(guild.id, "stats")}  # type: ignore[attr-defined]
+        try:
+            await self.statistics.publish(
+                self.bot.database, guild_counts, member_tracking=self.bot.intents.members, published_at=published_at,
+            )  # type: ignore[attr-defined]
+        except SQLAlchemyError:
+            logger.exception("Customer statistics could not be published at %s", published_at)
+
+    @_publish_statistics.before_loop
+    async def _before_publish_statistics(self) -> None:
+        await self.bot.wait_until_ready()
+
+    @commands.Cog.listener("on_member_join")
+    async def count_member_join(self, member: discord.Member) -> None:
+        if not self.bot.is_feature_enabled(member.guild.id, "stats"):  # type: ignore[attr-defined]
+            return
+        join_key = (member.guild.id, member.id, member.joined_at) if member.joined_at else None
+        await self.statistics.record_change(
+            self.bot.database, member.guild.id, datetime.now(timezone.utc), joined=True, join_key=join_key,
+        )  # type: ignore[attr-defined]
+
+    @commands.Cog.listener()
+    async def on_raw_member_remove(self, payload: discord.RawMemberRemoveEvent) -> None:
+        if not self.bot.is_feature_enabled(payload.guild_id, "stats"):  # type: ignore[attr-defined]
+            return
+        await self.statistics.record_change(
+            self.bot.database, payload.guild_id, datetime.now(timezone.utc), joined=False,
+        )  # type: ignore[attr-defined]
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:

@@ -12,6 +12,7 @@ from bot.database.models.audit_log import AuditLog
 from bot.database.models.founder import FounderApplication
 from bot.database.models.guild import Guild
 from bot.database.models.guild_settings import GuildSettings
+from bot.database.models.guild_statistics import GuildMemberStatisticsBucket, GuildStatisticsSnapshot
 from bot.database.models.lfg import LFGPost
 from bot.database.models.moderation_case import ModerationCase
 from bot.database.models.notification_subscription import NotificationSubscription
@@ -32,8 +33,10 @@ __all__ = [
     "GuildActivity",
     "GuildFeatureToggle",
     "GuildMembershipEvent",
+    "GuildMemberStatisticsBucket",
     "GuildRestriction",
     "GuildSettings",
+    "GuildStatisticsSnapshot",
     "LFGPost",
     "ModerationCase",
     "NotificationSubscription",
