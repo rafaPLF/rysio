@@ -4,7 +4,6 @@ import asyncio
 import logging
 import traceback
 from datetime import datetime, timezone
-from typing import Literal
 
 import discord
 from discord import app_commands
@@ -108,6 +107,7 @@ class DCBot(commands.Bot):
         self.web_api = WebApiServer(settings, database, bot=self)
         self._patch_notes_checked = False
         self._guild_commands_synced = False
+        self._membership_history_lock = asyncio.Lock()
         self._blocked_guilds: dict[int, datetime | None] = {}
         self._maintenance_active = False
         self._maintenance_message = "Rysio wird gerade gewartet. Bitte versuche es spaeter erneut."
@@ -288,18 +288,53 @@ class DCBot(commands.Bot):
         if not self._patch_notes_checked:
             self._patch_notes_checked = True
             await self.patch_notes.publish_for_all_guilds(self)
+        for guild in self.guilds:
+            await self._sync_guild_join(guild, fetch_missing=True)
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
-        await self._record_guild_membership(guild, "joined")
+        await self._sync_guild_join(guild, fetch_missing=True, observed_at=datetime.now(timezone.utc))
+
+    async def on_guild_available(self, guild: discord.Guild) -> None:
+        await self._sync_guild_join(guild, fetch_missing=self.is_ready())
 
     async def on_guild_remove(self, guild: discord.Guild) -> None:
-        await self._record_guild_membership(guild, "removed")
+        removed_at = datetime.now(timezone.utc)
+        async with self._membership_history_lock, self.database.session() as session:
+            repo = AdminRepository(session)
+            latest = await repo.latest_membership_event(guild.id)
+            if latest is None or latest.event_type != "removed":
+                repo.add_membership_event(
+                    guild_id=guild.id, guild_name=guild.name or f"Server {guild.id}",
+                    event_type="removed", occurred_at=removed_at,
+                )
 
-    async def _record_guild_membership(self, guild: discord.Guild, event_type: Literal["joined", "removed"]) -> None:
-        async with self.database.session() as session:
-            AdminRepository(session).add_membership_event(
-                guild_id=guild.id, guild_name=guild.name or f"Server {guild.id}", event_type=event_type,
-            )
+    async def _sync_guild_join(
+        self, guild: discord.Guild, *, fetch_missing: bool, observed_at: datetime | None = None,
+    ) -> None:
+        if guild.unavailable:
+            return
+        member = guild.me
+        joined_at = member.joined_at if member is not None else None
+        if joined_at is None and fetch_missing and self.user is not None:
+            try:
+                joined_at = (await guild.fetch_member(self.user.id)).joined_at
+            except discord.HTTPException:
+                logger.debug("Could not look up Rysio's join date for server %s", guild.id, exc_info=True)
+        if joined_at is None and observed_at is None:
+            return
+
+        guild_name = guild.name or f"Server {guild.id}"
+        async with self._membership_history_lock, self.database.session() as session:
+            repo = AdminRepository(session)
+            if joined_at is not None:
+                if self.get_guild(guild.id) is guild:
+                    await repo.sync_membership_join(guild_id=guild.id, guild_name=guild_name, joined_at=joined_at)
+            elif observed_at is not None:
+                latest = await repo.latest_membership_event(guild.id)
+                if latest is None or latest.event_type != "joined":
+                    repo.add_membership_event(
+                        guild_id=guild.id, guild_name=guild_name, event_type="joined", occurred_at=observed_at,
+                    )
 
     async def close(self) -> None:
         await self.web_api.close()

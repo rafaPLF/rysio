@@ -34,6 +34,7 @@ from bot.modules.notifications.service import NotificationService
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
 from bot.modules.verification.views import VerificationView
 from bot.modules.welcome.service import WELCOME_STYLE_SUKRU, send_welcome_message
+from bot.services.server_history import summarize_server_history
 from bot.utils.access import has_owner_access, has_owner_bypass
 from bot.web.founders import (
     APPLY_PATH,
@@ -2800,35 +2801,20 @@ async def get_admin_server_history(request: web.Request) -> web.Response:
     if not _session_is_owner(request):
         return _forbidden("owner_required")
 
-    days = _parse_positive_int(request.query.get("days"), 30, minimum=7, maximum=90)
+    requested_days = request.query.get("days")
     now = datetime.now(timezone.utc)
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
-    daily = {(start + timedelta(days=index)).date().isoformat(): {"joined": 0, "removed": 0} for index in range(days)}
-    totals = {"joined": 0, "removed": 0}
-    items = []
+    start = None
+    if requested_days != "all":
+        days = _parse_positive_int(requested_days, 30, minimum=7, maximum=90)
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
 
     async with request.app["database"].session() as session:
         events = await AdminRepository(session).list_membership_events(since=start, until=now)
 
-    for event in events:
-        timestamp = event.created_at.replace(tzinfo=event.created_at.tzinfo or timezone.utc).astimezone(timezone.utc)
-        daily[timestamp.date().isoformat()][event.event_type] += 1
-        totals[event.event_type] += 1
-        if len(items) < 100:
-            items.append({
-                "id": event.id,
-                "guild_id": str(event.guild_id),
-                "guild_name": event.guild_name,
-                "event_type": event.event_type,
-                "created_at": timestamp.isoformat(),
-            })
-
     bot = request.app["bot"]
     return web.json_response({
         "server_count": len(bot.guilds) if bot is not None and bot.is_ready() else None,
-        **totals,
-        "daily": [{"date": day, **counts} for day, counts in daily.items()],
-        "items": items,
+        **summarize_server_history(events, start=start.date() if start else None, today=now.date()),
     }, headers={"Cache-Control": "no-store"})
 
 

@@ -292,18 +292,44 @@ class AdminRepository:
 
     def add_membership_event(
         self, *, guild_id: int, guild_name: str, event_type: Literal["joined", "removed"],
+        occurred_at: datetime,
     ) -> None:
         self.session.add(GuildMembershipEvent(
             guild_id=guild_id,
             guild_name=guild_name,
             event_type=event_type,
-            created_at=datetime.now(timezone.utc),
+            created_at=occurred_at,
         ))
 
-    async def list_membership_events(self, *, since: datetime, until: datetime) -> list[GuildMembershipEvent]:
+    async def latest_membership_event(
+        self, guild_id: int, *, event_type: Literal["joined", "removed"] | None = None,
+    ) -> GuildMembershipEvent | None:
+        query = select(GuildMembershipEvent).where(GuildMembershipEvent.guild_id == guild_id)
+        if event_type is not None:
+            query = query.where(GuildMembershipEvent.event_type == event_type)
+        return await self.session.scalar(
+            query.order_by(GuildMembershipEvent.created_at.desc(), GuildMembershipEvent.id.desc()).limit(1),
+        )
+
+    async def sync_membership_join(self, *, guild_id: int, guild_name: str, joined_at: datetime) -> None:
+        latest = await self.latest_membership_event(guild_id)
+        if latest is not None:
+            last_time = _as_utc(latest.created_at)
+            if last_time is not None and joined_at <= last_time:
+                if latest.event_type == "joined" and joined_at < last_time:
+                    last_removal = await self.latest_membership_event(guild_id, event_type="removed")
+                    last_removal_time = _as_utc(last_removal.created_at) if last_removal else None
+                    if last_removal_time is None or joined_at > last_removal_time:
+                        # Replace the observation time for this connection with Discord's timestamp.
+                        latest.created_at = joined_at
+                return
+        self.add_membership_event(guild_id=guild_id, guild_name=guild_name, event_type="joined", occurred_at=joined_at)
+
+    async def list_membership_events(self, *, since: datetime | None, until: datetime) -> list[GuildMembershipEvent]:
+        query = select(GuildMembershipEvent).where(GuildMembershipEvent.created_at <= until)
+        if since is not None:
+            query = query.where(GuildMembershipEvent.created_at >= since)
         result = await self.session.scalars(
-            select(GuildMembershipEvent)
-            .where(GuildMembershipEvent.created_at >= since, GuildMembershipEvent.created_at <= until)
-            .order_by(GuildMembershipEvent.created_at.desc(), GuildMembershipEvent.id.desc())
+            query.order_by(GuildMembershipEvent.created_at.desc(), GuildMembershipEvent.id.desc()),
         )
         return list(result)
