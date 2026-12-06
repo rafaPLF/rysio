@@ -783,8 +783,13 @@ async def feature_control_middleware(request: web.Request, handler):
     return await handler(request)
 
 
-async def health(_: web.Request) -> web.Response:
-    return web.json_response({"status": "ok"})
+async def health(request: web.Request) -> web.Response:
+    bot = request.app["bot"]
+    guild_count = len(bot.guilds) if bot is not None and bot.is_ready() else None
+    return web.json_response(
+        {"status": "ok", "guild_count": guild_count},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def logs_viewer(_: web.Request) -> web.Response:
@@ -3033,7 +3038,7 @@ async def cors_middleware(request: web.Request, handler):
     else:
         response = await handler(request)
 
-    if request.path == "/api/communities":
+    if request.path in {"/api/communities", "/api/health"}:
         response.headers["Access-Control-Allow-Origin"] = "*"
         response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
         return response
