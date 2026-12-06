@@ -35,6 +35,17 @@ from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateVie
 from bot.modules.verification.views import VerificationView
 from bot.modules.welcome.service import WELCOME_STYLE_SUKRU, send_welcome_message
 from bot.utils.access import has_owner_access, has_owner_bypass
+from bot.web.founders import (
+    APPLY_PATH,
+    LOGIN_PATH,
+    admin_founders,
+    admin_review_founder,
+    founder_callback,
+    founder_login,
+    founder_selection,
+    founder_submit,
+    public_communities,
+)
 from bot.web.oauth import (
     build_callback_redirect,
     build_login_url,
@@ -704,6 +715,9 @@ async def auth_middleware(request: web.Request, handler):
         "/api/health",
         "/api/oauth/discord/login",
         "/api/oauth/discord/callback",
+        LOGIN_PATH,
+        APPLY_PATH,
+        "/api/communities",
         "/api/panel/session",
     }:
         return await handler(request)
@@ -2262,6 +2276,10 @@ async def discord_login(request: web.Request) -> web.Response:
 
 
 async def discord_callback(request: web.Request) -> web.Response:
+    state = request.query.get("state", "")
+    if state and state in request.app["founder_oauth_states"]:
+        return await founder_callback(request)
+
     oauth_settings = request.app["oauth_settings"]
     if not oauth_settings.enabled:
         raise web.HTTPFound(build_callback_redirect(oauth_settings, session_token="", error="oauth_not_configured"))
@@ -2270,7 +2288,6 @@ async def discord_callback(request: web.Request) -> web.Response:
     if error:
         raise web.HTTPFound(build_callback_redirect(oauth_settings, session_token="", error=error))
 
-    state = request.query.get("state", "")
     code = request.query.get("code", "")
     if not state or not pop_state(request.app, state):
         raise web.HTTPFound(build_callback_redirect(oauth_settings, session_token="", error="invalid_state"))
@@ -3016,6 +3033,11 @@ async def cors_middleware(request: web.Request, handler):
     else:
         response = await handler(request)
 
+    if request.path == "/api/communities":
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
+        return response
+
     allowed_origin = _normalize_origin(request.app["allowed_origin"])
     origin = _normalize_origin(request.headers.get("Origin"))
     if allowed_origin and origin == allowed_origin:
@@ -3038,6 +3060,8 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app["started_monotonic"] = time.monotonic()
     app["oauth_states"] = {}
     app["panel_sessions"] = {}
+    app["founder_oauth_states"] = {}
+    app["founder_sessions"] = {}
     app["notification_service"] = NotificationService()
     app["stats_service"] = StatsService()
     app["oauth_settings"] = create_oauth_settings(
@@ -3051,7 +3075,13 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/oauth/discord/login", discord_login)
     app.router.add_get("/api/oauth/discord/callback", discord_callback)
+    app.router.add_get(LOGIN_PATH, founder_login)
+    app.router.add_get(APPLY_PATH, founder_selection)
+    app.router.add_post(APPLY_PATH, founder_submit)
+    app.router.add_get("/api/communities", public_communities)
     app.router.add_get("/api/panel/session", get_panel_session)
+    app.router.add_get("/api/admin/founders", admin_founders)
+    app.router.add_patch("/api/admin/founders/{guild_id:\\d+}", admin_review_founder)
     app.router.add_get("/api/admin/guilds", get_admin_guilds)
     app.router.add_get("/api/admin/maintenance", get_admin_maintenance)
     app.router.add_put("/api/admin/maintenance", update_admin_maintenance)

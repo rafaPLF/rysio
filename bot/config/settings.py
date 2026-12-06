@@ -33,6 +33,7 @@ class Settings:
     web_api_port: int = 8080
     web_api_token: str = ""
     web_api_allowed_origin: str = ""
+    founder_applications_enabled: bool = False
 
 
 def _get_bool(name: str, default: bool = False) -> bool:
@@ -81,4 +82,5 @@ def get_settings() -> Settings:
         web_api_port=int(os.getenv("WEB_API_PORT", "8080").strip() or "8080"),
         web_api_token=web_api_token,
         web_api_allowed_origin=os.getenv("WEB_API_ALLOWED_ORIGIN", "").strip(),
+        founder_applications_enabled=_get_bool("FOUNDER_APPLICATIONS_ENABLED"),
     )

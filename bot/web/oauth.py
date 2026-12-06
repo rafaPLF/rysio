@@ -50,38 +50,40 @@ def create_oauth_settings(
     )
 
 
-def create_state(app) -> str:
+def create_state(app, *, key: str = "oauth_states") -> str:
     token = secrets.token_urlsafe(24)
-    app["oauth_states"][token] = time.time() + STATE_TTL_SECONDS
-    _cleanup_expiring_mapping(app["oauth_states"])
+    app[key][token] = time.time() + STATE_TTL_SECONDS
+    _cleanup_expiring_mapping(app[key])
     return token
 
 
-def pop_state(app, state: str) -> bool:
-    expires_at = app["oauth_states"].pop(state, None)
+def pop_state(app, state: str, *, key: str = "oauth_states") -> bool:
+    expires_at = app[key].pop(state, None)
     if expires_at is None:
         return False
     return expires_at >= time.time()
 
 
-def create_session(app, payload: dict[str, Any]) -> str:
+def create_session(
+    app, payload: dict[str, Any], *, key: str = "panel_sessions", ttl: int = SESSION_TTL_SECONDS
+) -> str:
     token = secrets.token_urlsafe(32)
-    app["panel_sessions"][token] = {
+    app[key][token] = {
         **payload,
-        "expires_at": time.time() + SESSION_TTL_SECONDS,
+        "expires_at": time.time() + ttl,
     }
-    _cleanup_expiring_mapping(app["panel_sessions"], nested_expiry=True)
+    _cleanup_expiring_mapping(app[key], nested_expiry=True)
     return token
 
 
-def get_session(app, token: str | None) -> dict[str, Any] | None:
+def get_session(app, token: str | None, *, key: str = "panel_sessions") -> dict[str, Any] | None:
     if not token:
         return None
-    session = app["panel_sessions"].get(token)
+    session = app[key].get(token)
     if not session:
         return None
     if session.get("expires_at", 0) < time.time():
-        app["panel_sessions"].pop(token, None)
+        app[key].pop(token, None)
         return None
     return session
 
