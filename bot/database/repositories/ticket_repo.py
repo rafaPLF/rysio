@@ -189,11 +189,9 @@ class TicketRepository:
         ticket: Ticket,
         *,
         closed_by_user_id: int | None = None,
-        transcript_path: str | None = None,
     ) -> Ticket:
         ticket.status = "closed"
         ticket.closed_by_user_id = closed_by_user_id
-        ticket.transcript_path = transcript_path
         ticket.closed_at = datetime.now(timezone.utc)
         await self.session.flush()
         return ticket

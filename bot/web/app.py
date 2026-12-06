@@ -2224,7 +2224,6 @@ async def close_ticket_from_panel(request: web.Request) -> web.Response:
     if not await _session_can_use_ticket_staff(request, guild):
         return _forbidden("ticket_staff_required")
 
-    bot = request.app["bot"]
     ticket_id = int(request.match_info["ticket_id"])
     database: DatabaseSessionManager = request.app["database"]
     user_id = _session_user_id(request)
@@ -2235,20 +2234,13 @@ async def close_ticket_from_panel(request: web.Request) -> web.Response:
         if ticket is None or ticket.guild_id != guild.id:
             return web.json_response({"error": "ticket_not_found"}, status=404)
 
-    channel = guild.get_channel(ticket.channel_id)
-    if not isinstance(channel, discord.TextChannel):
-        return web.json_response({"error": "ticket_channel_not_found"}, status=404)
-
-    transcript_path = await bot.tickets.render_transcript(channel)  # type: ignore[attr-defined]
-    async with database.session() as session:
-        ticket_repo = TicketRepository(session)
-        ticket = await ticket_repo.get_ticket_by_id(ticket_id)
-        if ticket is None:
-            return web.json_response({"error": "ticket_not_found"}, status=404)
-        ticket = await ticket_repo.close_ticket(ticket, closed_by_user_id=user_id, transcript_path=transcript_path)
+        channel = guild.get_channel(ticket.channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            return web.json_response({"error": "ticket_channel_not_found"}, status=404)
+        ticket = await ticket_repo.close_ticket(ticket, closed_by_user_id=user_id)
 
     try:
-        await channel.send(f"Ticket wird geschlossen.\nTranscript: `{transcript_path}`")
+        await channel.send("Ticket wird geschlossen.")
     except discord.HTTPException:
         pass
 
@@ -2257,7 +2249,7 @@ async def close_ticket_from_panel(request: web.Request) -> web.Response:
     except discord.HTTPException:
         pass
 
-    return web.json_response({"updated": True, "status": ticket.status, "transcript_path": transcript_path})
+    return web.json_response({"updated": True, "status": ticket.status, "transcript_path": ticket.transcript_path})
 
 
 async def discord_login(request: web.Request) -> web.Response:

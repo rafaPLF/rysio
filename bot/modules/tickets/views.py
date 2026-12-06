@@ -513,14 +513,14 @@ class TicketManageView(discord.ui.View):
             interaction.client.database,
             interaction.guild.id,
         )
-        ticket, transcript_path = await ticket_service.close_ticket(interaction.client, interaction.channel, interaction.user)
+        ticket = await ticket_service.close_ticket(interaction.client, interaction.channel, interaction.user)
         if ticket is None:
             message = interaction.client.localization.translate("tickets.not_found", language=language)  # type: ignore[attr-defined]
             await interaction.response.send_message(message, ephemeral=True)
             return
 
         await interaction.response.send_message(
-            f"{interaction.client.localization.translate('tickets.closing', language=language)}\nTranscript: `{transcript_path}`",  # type: ignore[attr-defined]
+            interaction.client.localization.translate("tickets.closing", language=language),  # type: ignore[attr-defined]
             ephemeral=False,
         )
         await interaction.channel.delete(reason=f"Ticket closed by {interaction.user}")

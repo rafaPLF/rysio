@@ -31,6 +31,7 @@ MANAGEABLE_FEATURES = (
     "antispam",
     "logs",
 )
+SYSTEM_ERROR_LIMIT = 500
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -254,6 +255,12 @@ class AdminRepository:
         )
         self.session.add(entry)
         await self.session.flush()
+        older_ids = (
+            select(SystemError.id)
+            .order_by(desc(SystemError.last_seen_at), desc(SystemError.id))
+            .offset(SYSTEM_ERROR_LIMIT)
+        )
+        await self.session.execute(delete(SystemError).where(SystemError.id.in_(older_ids)))
         return entry
 
     async def list_errors(self, *, limit: int = 100, include_resolved: bool = False) -> list[SystemError]:
@@ -274,26 +281,6 @@ class AdminRepository:
         await self.session.flush()
         return entry
 
-    async def add_activity(
-        self,
-        *,
-        guild_id: int,
-        event_type: str,
-        summary: str,
-        user_id: int | None = None,
-        channel_id: int | None = None,
-    ) -> GuildActivity:
-        entry = GuildActivity(
-            guild_id=guild_id,
-            event_type=event_type[:64],
-            summary=summary[:255],
-            user_id=user_id,
-            channel_id=channel_id,
-        )
-        self.session.add(entry)
-        await self.session.flush()
-        return entry
-
     async def list_activity(self, *, limit: int = 100, guild_id: int | None = None) -> list[GuildActivity]:
         query = select(GuildActivity)
         if guild_id is not None:
@@ -301,9 +288,3 @@ class AdminRepository:
         query = query.order_by(desc(GuildActivity.created_at), desc(GuildActivity.id)).limit(limit)
         result = await self.session.execute(query)
         return list(result.scalars().all())
-
-    async def prune_monitoring_data(self, *, max_errors: int = 500, max_activity: int = 1500) -> None:
-        error_ids = select(SystemError.id).order_by(desc(SystemError.last_seen_at)).offset(max_errors)
-        activity_ids = select(GuildActivity.id).order_by(desc(GuildActivity.created_at)).offset(max_activity)
-        await self.session.execute(delete(SystemError).where(SystemError.id.in_(error_ids)))
-        await self.session.execute(delete(GuildActivity).where(GuildActivity.id.in_(activity_ids)))

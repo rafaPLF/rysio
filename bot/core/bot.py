@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 import traceback
 from datetime import datetime, timezone
 
@@ -111,8 +110,6 @@ class DCBot(commands.Bot):
         self._maintenance_active = False
         self._maintenance_message = "Rysio wird gerade gewartet. Bitte versuche es spaeter erneut."
         self._disabled_features: dict[int, set[str]] = {}
-        self._activity_throttle: dict[tuple[int, str], float] = {}
-        self._activity_write_count = 0
 
     def is_guild_blocked(self, guild_id: int) -> bool:
         if guild_id not in self._blocked_guilds:
@@ -221,81 +218,7 @@ class DCBot(commands.Bot):
             return
         if event_name not in {"interaction", "guild_remove"} and guild_id is not None and self.is_guild_blocked(guild_id):
             return
-        activity = self._activity_payload(event_name, args)
-        if activity is not None:
-            activity_guild_id, event_type, summary, user_id, channel_id = activity
-            throttle_key = (activity_guild_id, event_type)
-            now = time.monotonic()
-            if now - self._activity_throttle.get(throttle_key, 0.0) >= 30:
-                self._activity_throttle[throttle_key] = now
-                asyncio.create_task(
-                    self._record_activity(
-                        guild_id=activity_guild_id,
-                        event_type=event_type,
-                        summary=summary,
-                        user_id=user_id,
-                        channel_id=channel_id,
-                    )
-                )
         super().dispatch(event_name, *args, **kwargs)
-
-    @staticmethod
-    def _activity_payload(
-        event_name: str,
-        args: tuple[object, ...],
-    ) -> tuple[int, str, str, int | None, int | None] | None:
-        if not args:
-            return None
-        value = args[0]
-        if event_name == "message" and isinstance(value, discord.Message):
-            if value.guild is None or value.author.bot:
-                return None
-            return value.guild.id, "message", f"Nachricht in #{value.channel.name}", value.author.id, value.channel.id
-        if event_name == "interaction" and isinstance(value, discord.Interaction):
-            if value.guild_id is None:
-                return None
-            command_name = value.command.qualified_name if value.command else "Interaktion"
-            channel_name = getattr(value.channel, "name", "unbekannt")
-            return value.guild_id, "command", f"/{command_name} in #{channel_name}", value.user.id, value.channel_id
-        if event_name in {"member_join", "member_remove"} and isinstance(value, discord.Member):
-            label = "Mitglied beigetreten" if event_name == "member_join" else "Mitglied hat den Server verlassen"
-            return value.guild.id, event_name, f"{label}: {value}", value.id, None
-        if event_name == "voice_state_update" and isinstance(value, discord.Member):
-            channel = getattr(args[2], "channel", None) if len(args) > 2 else None
-            summary = f"Voice-Aktivitaet: {value}"
-            if channel is not None:
-                summary += f" in {channel.name}"
-            return value.guild.id, "voice", summary, value.id, getattr(channel, "id", None)
-        return None
-
-    async def _record_activity(
-        self,
-        *,
-        guild_id: int,
-        event_type: str,
-        summary: str,
-        user_id: int | None,
-        channel_id: int | None,
-    ) -> None:
-        from bot.database.repositories.admin_repo import AdminRepository
-        from bot.database.repositories.guild_repo import GuildRepository
-
-        try:
-            async with self.database.session() as session:
-                await GuildRepository(session).ensure_guild(guild_id, self.settings.default_language)
-                repo = AdminRepository(session)
-                await repo.add_activity(
-                    guild_id=guild_id,
-                    event_type=event_type,
-                    summary=summary,
-                    user_id=user_id,
-                    channel_id=channel_id,
-                )
-                self._activity_write_count += 1
-                if self._activity_write_count % 100 == 0:
-                    await repo.prune_monitoring_data()
-        except Exception:
-            logger.exception("Could not persist guild activity")
 
     async def record_system_error(
         self,
