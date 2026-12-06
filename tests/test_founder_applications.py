@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 from aiohttp import ClientTimeout, CookieJar
 from aiohttp.test_utils import TestClient, TestServer
 
+from bot.config.settings import _community_invites
 from bot.database.session import DatabaseSessionManager
 from bot.web.app import create_web_app
 from bot.web.oauth import create_session
@@ -81,6 +82,7 @@ class FounderApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(public.headers["Access-Control-Allow-Origin"], "*")
         self.assertEqual((await public.json())["items"], [{
             "guild_id": "10", "guild_name": "Nordlicht <Discord>", "guild_icon": "a" * 32, "status": "pending",
+            "member_count": None, "guild_created_at": "2015-01-01", "invite_url": None,
         }])
 
     async def test_only_owner_can_review_and_declined_servers_disappear(self):
@@ -133,10 +135,21 @@ class FounderApplicationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_featured_server_appears_even_when_founder_program_is_paused(self):
         guild_id = 729297404406530089
-        server = SimpleNamespace(name="Beispielserver", icon=SimpleNamespace(key="a" * 32))
+        server = SimpleNamespace(name="Beispielserver", icon=SimpleNamespace(key="a" * 32), member_count=125)
         self.app["bot"].settings.founder_applications_enabled = False
+        self.app["bot"].settings.community_invites = {guild_id: "https://discord.gg/example"}
         self.app["bot"].get_guild = lambda request_id: server if request_id == guild_id else None
         public = await self.client.get("/api/communities")
         self.assertEqual((await public.json())["items"], [{
             "guild_id": str(guild_id), "guild_name": "Beispielserver", "guild_icon": "a" * 32, "status": "featured",
+            "member_count": 125, "guild_created_at": "2020-07-05", "invite_url": "https://discord.gg/example",
         }])
+
+    def test_only_discord_invite_urls_are_allowed(self):
+        with patch.dict("os.environ", {"COMMUNITY_INVITES": (
+            '{"10":"https://discord.gg/one","20":"https://discord.com/invite/two",'
+            '"30":"https://discord.gg.example/three","40":"https://example.com/four"}'
+        )}):
+            self.assertEqual(_community_invites(), {
+                10: "https://discord.gg/one", 20: "https://discord.com/invite/two",
+            })

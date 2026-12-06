@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
@@ -34,6 +36,7 @@ class Settings:
     web_api_token: str = ""
     web_api_allowed_origin: str = ""
     founder_applications_enabled: bool = False
+    community_invites: dict[int, str] = field(default_factory=dict)
 
 
 def _get_bool(name: str, default: bool = False) -> bool:
@@ -41,6 +44,22 @@ def _get_bool(name: str, default: bool = False) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _community_invites() -> dict[int, str]:
+    try:
+        entries = json.loads(os.getenv("COMMUNITY_INVITES", "{}"))
+    except ValueError:
+        return {}
+    if not isinstance(entries, dict):
+        return {}
+    return {
+        int(guild_id): url.strip()
+        for guild_id, url in entries.items()
+        if re.fullmatch(r"[0-9]{1,20}", guild_id)
+        and isinstance(url, str)
+        and re.fullmatch(r"https://(?:discord\.gg/|discord\.com/invite/)[A-Za-z0-9_-]+/?", url.strip())
+    }
 
 
 def get_settings() -> Settings:
@@ -83,4 +102,5 @@ def get_settings() -> Settings:
         web_api_token=web_api_token,
         web_api_allowed_origin=os.getenv("WEB_API_ALLOWED_ORIGIN", "").strip(),
         founder_applications_enabled=_get_bool("FOUNDER_APPLICATIONS_ENABLED"),
+        community_invites=_community_invites(),
     )

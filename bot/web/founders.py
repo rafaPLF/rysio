@@ -7,6 +7,7 @@ from html import escape
 from typing import Any
 
 from aiohttp import ClientError, web
+from discord.utils import snowflake_time
 
 from bot.database.models.founder import FounderApplication
 from bot.database.repositories.founder_repo import FounderRepository
@@ -165,7 +166,7 @@ async def founder_selection(request: web.Request) -> web.Response:
   <input type="hidden" name="csrf" value="{escape(session["csrf"])}">
   <label for="guild-id">Discord-Server</label>
   <select id="guild-id" name="guild_id" required><option value="" selected disabled>Server auswählen</option>{options}</select>
-  <p>Mit dem Absenden gibst du Servername und Server-Icon für die öffentliche Communities-Liste frei.
+  <p>Mit dem Absenden gibst du Servername, Icon, Gründungsdatum und verfügbare Mitgliederzahl für die öffentliche Communities-Liste frei.
   Dort erscheint dein Server bis zur Prüfung als Pending.</p>
   <button class="action" type="submit">Anfrage senden</button>
 </form>""")
@@ -211,6 +212,7 @@ def _public_entry(entry: FounderApplication) -> dict[str, Any]:
 
 async def public_communities(request: web.Request) -> web.Response:
     bot = request.app["bot"]
+    invites = getattr(bot.settings, "community_invites", {}) if bot is not None else {}
     featured = {}
     if bot is not None:
         for guild_id in FEATURED_COMMUNITY_GUILDS:
@@ -225,6 +227,12 @@ async def public_communities(request: web.Request) -> web.Response:
     async with request.app["database"].session() as db:
         applications = await FounderRepository(db).list_applications(public=True)
     items = [*featured.values(), *(_public_entry(entry) for entry in applications if entry.guild_id not in featured)]
+    for item in items:
+        guild_id = int(item["guild_id"])
+        guild = bot.get_guild(guild_id) if bot is not None else None
+        item["member_count"] = getattr(guild, "member_count", None)
+        item["guild_created_at"] = snowflake_time(guild_id).date().isoformat()
+        item["invite_url"] = invites.get(guild_id)
     return web.json_response(
         {"items": items}, headers={"Cache-Control": "no-store"},
     )
