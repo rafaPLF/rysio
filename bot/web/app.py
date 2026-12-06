@@ -10,7 +10,7 @@ import re
 import shutil
 import time
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -2796,6 +2796,42 @@ async def get_admin_activity(request: web.Request) -> web.Response:
     })
 
 
+async def get_admin_server_history(request: web.Request) -> web.Response:
+    if not _session_is_owner(request):
+        return _forbidden("owner_required")
+
+    days = _parse_positive_int(request.query.get("days"), 30, minimum=7, maximum=90)
+    now = datetime.now(timezone.utc)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+    daily = {(start + timedelta(days=index)).date().isoformat(): {"joined": 0, "removed": 0} for index in range(days)}
+    totals = {"joined": 0, "removed": 0}
+    items = []
+
+    async with request.app["database"].session() as session:
+        events = await AdminRepository(session).list_membership_events(since=start, until=now)
+
+    for event in events:
+        timestamp = event.created_at.replace(tzinfo=event.created_at.tzinfo or timezone.utc).astimezone(timezone.utc)
+        daily[timestamp.date().isoformat()][event.event_type] += 1
+        totals[event.event_type] += 1
+        if len(items) < 100:
+            items.append({
+                "id": event.id,
+                "guild_id": str(event.guild_id),
+                "guild_name": event.guild_name,
+                "event_type": event.event_type,
+                "created_at": timestamp.isoformat(),
+            })
+
+    bot = request.app["bot"]
+    return web.json_response({
+        "server_count": len(bot.guilds) if bot is not None and bot.is_ready() else None,
+        **totals,
+        "daily": [{"date": day, **counts} for day, counts in daily.items()],
+        "items": items,
+    }, headers={"Cache-Control": "no-store"})
+
+
 def _announcement_channel(guild: discord.Guild, settings) -> discord.TextChannel | None:
     candidates: list[discord.TextChannel] = []
     configured = guild.get_channel(settings.info_channel_id) if settings and settings.info_channel_id else None
@@ -3094,6 +3130,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/admin/errors", get_admin_errors)
     app.router.add_patch("/api/admin/errors/{error_id:\\d+}/resolve", resolve_admin_error)
     app.router.add_get("/api/admin/activity", get_admin_activity)
+    app.router.add_get("/api/admin/server-history", get_admin_server_history)
     app.router.add_get("/api/admin/actions", get_admin_actions)
     app.router.add_get("/api/admin/announcements", get_admin_announcements)
     app.router.add_post("/api/admin/announcements", create_admin_announcement)

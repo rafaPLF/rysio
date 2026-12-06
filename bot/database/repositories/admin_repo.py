@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,7 @@ from bot.database.models.admin import (
     BotMaintenance,
     GuildActivity,
     GuildFeatureToggle,
+    GuildMembershipEvent,
     GuildRestriction,
     SystemError,
 )
@@ -288,3 +289,21 @@ class AdminRepository:
         query = query.order_by(desc(GuildActivity.created_at), desc(GuildActivity.id)).limit(limit)
         result = await self.session.execute(query)
         return list(result.scalars().all())
+
+    def add_membership_event(
+        self, *, guild_id: int, guild_name: str, event_type: Literal["joined", "removed"],
+    ) -> None:
+        self.session.add(GuildMembershipEvent(
+            guild_id=guild_id,
+            guild_name=guild_name,
+            event_type=event_type,
+            created_at=datetime.now(timezone.utc),
+        ))
+
+    async def list_membership_events(self, *, since: datetime, until: datetime) -> list[GuildMembershipEvent]:
+        result = await self.session.scalars(
+            select(GuildMembershipEvent)
+            .where(GuildMembershipEvent.created_at >= since, GuildMembershipEvent.created_at <= until)
+            .order_by(GuildMembershipEvent.created_at.desc(), GuildMembershipEvent.id.desc())
+        )
+        return list(result)

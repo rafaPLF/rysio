@@ -4,6 +4,7 @@ import asyncio
 import logging
 import traceback
 from datetime import datetime, timezone
+from typing import Literal
 
 import discord
 from discord import app_commands
@@ -12,6 +13,7 @@ from discord.ext import commands
 from bot.config.settings import Settings, get_settings
 from bot.core.extensions import load_extensions
 from bot.core.logging import configure_logging
+from bot.database.repositories.admin_repo import AdminRepository
 from bot.database.session import DatabaseSessionManager
 from bot.services.guild_config_service import GuildConfigService
 from bot.services.localization_service import LocalizationService
@@ -257,7 +259,6 @@ class DCBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         await self.database.connect()
-        from bot.database.repositories.admin_repo import AdminRepository
 
         async with self.database.session() as session:
             admin_repo = AdminRepository(session)
@@ -287,6 +288,18 @@ class DCBot(commands.Bot):
         if not self._patch_notes_checked:
             self._patch_notes_checked = True
             await self.patch_notes.publish_for_all_guilds(self)
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        await self._record_guild_membership(guild, "joined")
+
+    async def on_guild_remove(self, guild: discord.Guild) -> None:
+        await self._record_guild_membership(guild, "removed")
+
+    async def _record_guild_membership(self, guild: discord.Guild, event_type: Literal["joined", "removed"]) -> None:
+        async with self.database.session() as session:
+            AdminRepository(session).add_membership_event(
+                guild_id=guild.id, guild_name=guild.name or f"Server {guild.id}", event_type=event_type,
+            )
 
     async def close(self) -> None:
         await self.web_api.close()

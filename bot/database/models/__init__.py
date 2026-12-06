@@ -4,6 +4,7 @@ from bot.database.models.admin import (
     BotMaintenance,
     GuildActivity,
     GuildFeatureToggle,
+    GuildMembershipEvent,
     GuildRestriction,
     SystemError,
 )
@@ -30,6 +31,7 @@ __all__ = [
     "Guild",
     "GuildActivity",
     "GuildFeatureToggle",
+    "GuildMembershipEvent",
     "GuildRestriction",
     "GuildSettings",
     "LFGPost",
