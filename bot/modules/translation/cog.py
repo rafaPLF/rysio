@@ -11,6 +11,7 @@ from bot.modules.translation.service import (
     FEATURE_KEY,
     LANGUAGES,
     MAX_INPUT_LENGTH,
+    MISSING_API_KEY_MESSAGE,
     DeepLProvider,
     TranslationError,
     TranslationProvider,
@@ -83,7 +84,7 @@ class TranslationCog(commands.Cog):
         if not enabled:
             raise TranslationError("Ask a server admin to enable Translation in the Rysio Console.")
         if not self.provider.available:
-            raise TranslationError("Translation is unavailable right now.")
+            raise TranslationError(MISSING_API_KEY_MESSAGE)
         if self.cooldown.update_rate_limit(interaction) is not None:
             raise TranslationError("You can request three translations every 15 seconds. Try again shortly.")
 

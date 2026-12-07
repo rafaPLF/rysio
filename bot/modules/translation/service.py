@@ -7,6 +7,7 @@ import aiohttp
 
 FEATURE_KEY = "translation"
 MAX_INPUT_LENGTH = 1500
+MISSING_API_KEY_MESSAGE = "The bot has no DeepL API key configured. Ask the bot owner to check DEEPL_API_KEY."
 
 # These are DeepL target codes. English and Portuguese require a regional variant.
 LANGUAGES = {
@@ -77,7 +78,7 @@ class DeepLProvider:
 
     async def translate(self, text: str, target: str) -> Translation:
         if not self.available:
-            raise TranslationError("Translation is unavailable right now.")
+            raise TranslationError(MISSING_API_KEY_MESSAGE)
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
                 async with session.post(
@@ -86,15 +87,23 @@ class DeepLProvider:
                     json={"text": [text], "target_lang": target},
                     allow_redirects=False,
                 ) as response:
-                    if response.status in {429, 456}:
-                        raise TranslationError("The translation limit has been reached. Try again later.")
+                    if response.status in {401, 403}:
+                        raise TranslationError(f"DeepL rejected the API key (HTTP {response.status}). Ask the bot owner to check it.")
+                    if response.status == 456:
+                        raise TranslationError("The DeepL translation limit has been reached (HTTP 456).")
+                    if response.status == 429:
+                        raise TranslationError("DeepL is receiving too many requests (HTTP 429). Try again shortly.")
                     if response.status != 200:
-                        raise TranslationError("Translation is unavailable right now.")
+                        raise TranslationError(f"DeepL could not complete the translation (HTTP {response.status}).")
                     result = (await response.json())["translations"][0]
                     translated = result["text"]
                     source = result["detected_source_language"]
                     if not isinstance(translated, str) or not translated.strip() or not isinstance(source, str):
                         raise ValueError("Invalid translation response")
                     return Translation(translated, source)
-        except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, KeyError, IndexError):
-            raise TranslationError("Translation is unavailable right now.") from None
+        except TimeoutError:
+            raise TranslationError("DeepL did not respond in time. Try again shortly.") from None
+        except aiohttp.ClientConnectionError:
+            raise TranslationError("Rysio could not connect to DeepL from the bot server.") from None
+        except (aiohttp.ClientError, ValueError, TypeError, KeyError, IndexError):
+            raise TranslationError("DeepL sent an unreadable translation response.") from None
