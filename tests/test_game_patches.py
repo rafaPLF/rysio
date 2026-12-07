@@ -10,12 +10,77 @@ from sqlalchemy import select
 from bot.database.models.game_patch import GamePatchDelivery, GamePatchSettings
 from bot.database.session import DatabaseSessionManager
 from bot.modules.game_patches.service import configured_games, poll_patch_updates
-from bot.modules.game_patches.sources import GAMES, Patch, parse_riot, parse_steam, riot_details
+from bot.modules.game_patches.sources import (
+    GAMES, Patch, parse_fortnite_thread, parse_overwatch, parse_riot, parse_steam, parse_ubisoft, riot_details,
+)
 from bot.web.app import create_web_app
 from bot.web.oauth import create_session
 
 
 class PatchSourceTests(unittest.TestCase):
+    def test_tft_source_is_separate_from_league_of_legends(self):
+        body = """
+          <a aria-label="Teamfight Tactics: Patch 19.1" href="/de-de/news/game-updates/teamfight-tactics-patch-19-1">
+            <time datetime="2026-12-01T19:00:00Z">datum</time>
+          </a>
+          <a aria-label="League of Legends: Patch 26.23" href="/de-de/news/game-updates/patch-26-23">
+            <time datetime="2026-11-17T19:00:00Z">datum</time>
+          </a>
+        """
+        [tft] = parse_riot(body, GAMES["teamfight-tactics"].source)
+        [league] = parse_riot(body, GAMES["league-of-legends"].source)
+        self.assertEqual(tft.source_id, "teamfight-tactics-patch-19-1")
+        self.assertEqual(league.source_id, "patch-26-23")
+
+    def test_siege_accepts_versioned_notes_and_skips_promotions(self):
+        def card(slug):
+            return f"""<a href="/en-us/game/rainbow-six/siege/news-updates/Abc123/{slug}">
+              <span class="date__month">12</span><span class="date__day">1</span><span class="date__year">2026</span>
+              <h2>Y11S4 Patch Notes Addendum</h2></a>"""
+
+        [siege] = parse_ubisoft(card("y11s4-patch-notes-addendum") + card("y11s4-designers-notes"),
+                                GAMES["rainbow-six-siege"].source)
+        self.assertEqual(siege.source_id, "Abc123")
+        self.assertEqual(siege.published_at, datetime(2026, 12, 1, tzinfo=timezone.utc))
+
+    def test_overwatch_keeps_separate_live_patches_and_ignores_ptr(self):
+        def section(kind, day, note):
+            return f"""<div class="PatchNotes-patch PatchNotes-{kind}">
+                <div class="anchor" id="patch-2026-12-{day}"></div>
+                <h3 class="PatchNotes-patchTitle">Overwatch Patch Notes</h3>
+                <div><h4>Map Updates</h4><ul><li>{note}</li></ul></div></div>"""
+
+        body = (section("live", "03", "Removed collision at the point entrance.")
+                + section("live", "01", "Moved cover away from the courtyard.")
+                + section("ptr", "02", "Tested new spawn positions on PTR."))
+        first, second = parse_overwatch(body, GAMES["overwatch"].source)
+        self.assertEqual(first.summary, "Map Updates · Removed collision at the point entrance.")
+        self.assertEqual(second.summary, "Map Updates · Moved cover away from the courtyard.")
+        self.assertTrue(first.url.endswith("/2026/12#patch-2026-12-03"))
+
+    def test_fortnite_keeps_official_battle_royale_gameplay_and_ranked_notes(self):
+        def paragraph(content):
+            return {"type": "paragraph", "content": f"<p>{content}</p>"}
+
+        thread = {
+            "firstParty": True, "channelHashId": "wvDV", "community": {"hashId": "HNsq"},
+            "slug": "v44-00-fortnite-update-notes", "hashId": "abc1", "title": "v44.00 Fortnite Update Notes",
+            "publishedAt": "2026-12-05T19:43:35Z", "firstPostHashId": "abc2",
+            "paginatedPosts": [{"hashId": "abc2", "blocks": [
+                paragraph("<strong>Gameplay Updates</strong>"),
+                {"type": "list", "items": [[paragraph("Adjusted item drop rates in Solo matches.")]]},
+                paragraph("<strong>Ranked</strong>"), paragraph("Players start the new season at Bronze."),
+                paragraph("<strong>Cosmetics</strong>"), paragraph("Added new outfits to the shop."),
+            ]}],
+        }
+        patch = parse_fortnite_thread(thread)
+        self.assertEqual(patch.summary.splitlines(), [
+            "Gameplay Updates · Adjusted item drop rates in Solo matches.",
+            "Ranked · Players start the new season at Bronze.",
+        ])
+        self.assertIsNone(parse_fortnite_thread({**thread, "firstParty": False}))
+        self.assertIsNone(parse_fortnite_thread({**thread, "channelHashId": "other"}))
+
     def test_riot_keeps_official_patch_metadata_and_ignores_external_links(self):
         body = """
           <a aria-label="VALORANT Patchnotes 13.11" href="/de-de/news/game-updates/valorant-patch-notes-13-11">
@@ -49,6 +114,12 @@ class PatchSourceTests(unittest.TestCase):
         dota2 = parse_steam(payload, GAMES["dota2"])
         self.assertEqual([item.source_id for item in dota2], ["1", "2"])
         self.assertEqual(dota2[1].url, "https://store.steampowered.com/news/externalpost/steam_community_announcements/2")
+        payload["appnews"]["newsitems"] = [
+            entry("5", "Rocket League S24 Patch Notes v2.76"),
+            entry("6", "Play the World Cup in Rocket League", tags=["patchnotes"]),
+        ]
+        [rocket_league] = parse_steam(payload, GAMES["rocket-league"])
+        self.assertEqual(rocket_league.source_id, "5")
 
     def test_changing_only_an_unrelated_channel_does_not_move_a_watch_start_time(self):
         earlier = datetime(2026, 12, 1, tzinfo=timezone.utc)
@@ -135,8 +206,8 @@ class GamePatchIntegrationTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.client.get(self.endpoint, headers=self.member)
         self.assertEqual(denied.status, 403)
         current = await self.client.get(self.endpoint, headers=self.owner)
-        self.assertEqual(len((await current.json())["games"]), 4)
-        body = {"default_channel_id": "102", "games": {"valorant": "103", "cs2": ""}}
+        self.assertEqual({game["id"] for game in (await current.json())["games"]}, set(GAMES))
+        body = {"default_channel_id": "102", "games": {"valorant": "103", "cs2": "", "fortnite": ""}}
         invalid = await self.client.put(self.endpoint, headers=self.owner, json={**body, "default_channel_id": "203"})
         self.assertEqual(invalid.status, 400)
         save = await self.client.put(self.endpoint, headers=self.owner, json=body)
@@ -144,6 +215,7 @@ class GamePatchIntegrationTests(unittest.IsolatedAsyncioTestCase):
         games = {game["id"]: game for game in (await save.json())["games"]}
         self.assertEqual(games["valorant"]["channel_id"], "103")
         self.assertTrue(games["cs2"]["enabled"])
+        self.assertTrue(games["fortnite"]["enabled"])
         self.assertFalse(games["dota2"]["enabled"])
         sample = {"game": "valorant", "channel_id": "103"}
         preview = await self.client.get(self.endpoint + "/preview?game=valorant", headers=self.owner)

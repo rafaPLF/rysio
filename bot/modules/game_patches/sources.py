@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from html import escape
 from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -17,6 +18,7 @@ class Game:
     color: int
     source: str
     steam_app: int | None = None
+    html_source: str = "riot"
 
 
 GAMES = {
@@ -24,12 +26,23 @@ GAMES = {
     "valorant": Game("VALORANT", 0xFF4655, "https://playvalorant.com/de-de/news/tags/patch-notes/"),
     "cs2": Game("Counter-Strike 2", 0xE9A64E, "https://store.steampowered.com/news/app/730", 730),
     "dota2": Game("Dota 2", 0xC85A47, "https://www.dota2.com/news/updates", 570),
+    "rainbow-six-siege": Game("Rainbow Six Siege", 0x4C8EB7, "https://www.ubisoft.com/en-us/game/rainbow-six/siege/news-updates", html_source="ubisoft"),
+    "fortnite": Game("Fortnite", 0x9271E7, "https://communities.epicgames.com/channel/wvDV/battle-royale", html_source="epic"),
+    "rocket-league": Game("Rocket League", 0x3584ED, "https://store.steampowered.com/news/app/252950", 252950),
+    "overwatch": Game("Overwatch", 0xEA9C47, "https://overwatch.blizzard.com/en-us/news/patch-notes/live/", html_source="blizzard"),
+    "teamfight-tactics": Game("Teamfight Tactics", 0xA589DB, "https://teamfighttactics.leagueoflegends.com/de-de/news/tags/patch-notes/"),
 }
 STEAM_NEWS_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 STEAM_FEED = "steam_community_announcements"
+EPIC_API = "https://communities.epicgames.com/api/community/"
+EPIC_BR_CHANNEL = "wvDV"
+EPIC_BR_COMMUNITY = "HNsq"
 VERSION = re.compile(r"\b\d{1,3}\.\d{1,3}[a-z]?\b", re.I)
 RIOT_ARTICLE = re.compile(r"/de-de/news/game-updates/([a-z0-9-]+?)/?$")
 DOTA_UPDATE = re.compile(r"^(?:\d+\.\d+[a-z]? Gameplay (?:Patch|Update)|Dota 2 Update\b)", re.I)
+ROCKET_PATCH = re.compile(r"^(?:Rocket League\s+)?(?:S\d+\s+)?Patch Notes\s+v?\d+\.\d+\b", re.I)
+FORTNITE_PATCH = re.compile(r"(?=.*(?:fortnite|battle-royale)).*-(?:patch|update)-notes(?:-[a-z0-9-]+)?$")
+SIEGE_ARTICLE = re.compile(r"/en-us/game/rainbow-six/siege/news-updates/([a-zA-Z0-9]{1,32})/(?:y\d+s\d+[a-z0-9.-]*-[a-z0-9-]*patch-notes[a-z0-9-]*|patch-notes-y\d+s\d+[a-z0-9.-]*(?:-[a-z0-9-]+)?)/?")
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_NOTE_LENGTH = 162
 MAX_SUMMARY_LENGTH = 640
@@ -88,6 +101,7 @@ class RiotPatchParser(HTMLParser):
     def __init__(self, source: str) -> None:
         super().__init__()
         self.source = source
+        self.is_tft = urlsplit(source).hostname == "teamfighttactics.leagueoflegends.com"
         self.patches: list[Patch] = []
         self.article: tuple[str, str, str] | None = None
         self.published_at: datetime | None = None
@@ -104,7 +118,9 @@ class RiotPatchParser(HTMLParser):
             self.article = None
             if (
                 slug and url.scheme == "https" and url.netloc == urlsplit(self.source).netloc
-                and "patch" in slug[1] and "tft" not in slug[1] and VERSION.search(title)
+                and "patch" in slug[1] and VERSION.search(title)
+                and ((self.is_tft and slug[1].startswith("teamfight-tactics-patch-"))
+                     or (not self.is_tft and "tft" not in slug[1] and not slug[1].startswith("teamfight-tactics-")))
             ):
                 self.article = (slug[1], title, url._replace(query="", fragment="").geturl())
                 self.published_at = None
@@ -181,8 +197,10 @@ def _roundup(groups: list[list[str]]) -> str:
 
 
 class RiotDetailsParser(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, heading: str, subheading: str) -> None:
         super().__init__()
+        self.heading_tag = heading
+        self.heading_tags = (heading, subheading)
         self.heading = ""
         self.subject = ""
         self.heading_text: list[str] | None = None
@@ -197,7 +215,7 @@ class RiotDetailsParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self.finished:
             return
-        if tag in {"h2", "h3"}:
+        if tag in self.heading_tags:
             self.heading_text = []
         if tag == "li":
             self.items.append([])
@@ -219,10 +237,10 @@ class RiotDetailsParser(HTMLParser):
                 self.paragraph_bold.append(data)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in {"h2", "h3"} and self.heading_text is not None:
+        if tag in self.heading_tags and self.heading_text is not None:
             label = " ".join("".join(self.heading_text).split())
             self.heading_text = None
-            if tag == "h2":
+            if tag == self.heading_tag:
                 self.heading, self.subject = label, ""
             else:
                 self.subject = label
@@ -238,7 +256,8 @@ class RiotDetailsParser(HTMLParser):
             if 2 <= len(label) <= 45 and text.rstrip(":") == label:
                 self.subject = label
             else:
-                self._add_notes(self.paragraph_notes, text, self.subject)
+                if not text.casefold().startswith("developer comments:"):
+                    self._add_notes(self.paragraph_notes, text, self.subject)
             self.paragraph = None
         if tag in {"b", "strong"}:
             self.in_bold = False
@@ -254,14 +273,180 @@ class RiotDetailsParser(HTMLParser):
             groups.setdefault(self.heading, []).extend(notes)
 
 
-def riot_details(document: str) -> str:
-    parser = RiotDetailsParser()
+def riot_details(document: str, heading: str = "h2", subheading: str = "h3") -> str:
+    parser = RiotDetailsParser(heading, subheading)
     parser.feed(document)
     parser.close()
     groups = {heading: lines for heading, lines in parser.notes.items()}
     for heading, lines in parser.paragraph_notes.items():
         groups.setdefault(heading, lines)
     return _roundup(list(groups.values()))
+
+
+class DivSections(HTMLParser):
+    """Extract whole publisher sections without confusing nested divs with their ends."""
+
+    def __init__(self, class_name: str) -> None:
+        super().__init__()
+        self.class_name = class_name
+        self.depth = 0
+        self.parts: list[str] = []
+        self.sections: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.depth:
+            self.depth += int(tag == "div")
+            self.parts.append(self.get_starttag_text())
+        elif tag == "div" and self.class_name in (dict(attrs).get("class") or "").split():
+            self.depth = 1
+            self.parts = []
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.depth:
+            self.parts.append(self.get_starttag_text())
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self.depth:
+            return
+        self.depth -= int(tag == "div")
+        if self.depth:
+            self.parts.append(f"</{tag}>")
+        else:
+            self.sections.append("".join(self.parts))
+
+    def handle_data(self, data: str) -> None:
+        if self.depth:
+            self.parts.append(escape(data, quote=False))
+
+
+def _div_sections(document: str, class_name: str) -> list[str]:
+    parser = DivSections(class_name)
+    parser.feed(document)
+    parser.close()
+    return parser.sections
+
+
+def _tag_text(html: str) -> str:
+    return " ".join(unescape(re.sub(r"<[^>]*>", "", html)).split())
+
+
+def parse_ubisoft(document: str, source: str) -> list[Patch]:
+    patches = {}
+    for card in re.finditer(r'<a\b[^>]*\bhref="([^"]+)"[^>]*>(.*?)</a>', document, re.S | re.I):
+        url = urlsplit(urljoin(source, unescape(card[1])))
+        article = SIEGE_ARTICLE.fullmatch(url.path)
+        if not article or url.scheme != "https" or url.netloc != urlsplit(source).netloc:
+            continue
+        title = re.search(r"<h2\b[^>]*>(.*?)</h2>", card[2], re.S)
+        date = dict(re.findall(r'class="date__(year|month|day)"[^>]*>(\d+)</span>', card[2]))
+        if not title or len(date) != 3:
+            continue
+        try:
+            published = datetime(**{part: int(value) for part, value in date.items()}, tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        patches[article[1]] = Patch(
+            article[1], _tag_text(title[1])[:256], "", url._replace(query="", fragment="").geturl(), published,
+        )
+    return list(patches.values())
+
+
+def parse_overwatch(document: str, source: str) -> list[Patch]:
+    patches = {}
+    for section in _div_sections(document, "PatchNotes-live"):
+        anchor = re.search(r'\bid="(patch-(\d{4}-\d{2}-\d{2})(?:-[a-zA-Z0-9-]+)?)"', section)
+        title = re.search(r'<h3\b[^>]*class="PatchNotes-patchTitle"[^>]*>(.*?)</h3>', section, re.S)
+        if not anchor or not title:
+            continue
+        try:
+            published = datetime.fromisoformat(anchor[2]).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        url = f"{source}{published:%Y/%m}#{anchor[1]}"
+        patches[anchor[1]] = Patch(
+            anchor[1], _tag_text(title[1])[:256], riot_details(section, "h4", "h5"), url, published,
+        )
+    return list(patches.values())
+
+
+def _fortnite_notes(blocks: list[dict]) -> str:
+    groups: dict[str, list[str]] = {}
+    heading = "Battle Royale"
+    for block in blocks:
+        content = block.get("content") or ""
+        if block.get("type") == "paragraph":
+            label = re.fullmatch(r"<p[^>]*>\s*<strong>(.*?)</strong>\s*</p>", content, re.S)
+            if label:
+                heading = _tag_text(label[1])
+                continue
+            lines = [content]
+        elif block.get("type") == "list":
+            lines = [part.get("content", "") for item in block.get("items", []) for part in item
+                     if part.get("type") == "paragraph"]
+        else:
+            continue
+        if re.search(r"cosmetic|battle pass|outfit|\bshop\b", heading, re.I):
+            continue
+        for line in lines:
+            plain = _tag_text(line)
+            if plain.endswith(":") or re.match(r"^(Gold|Platinum|Diamond|Elite|Champion|Unreal):", plain):
+                continue
+            notes = _complete_notes(plain)
+            if notes:
+                groups.setdefault(heading, []).extend(f"{heading} · {note}" for note in notes)
+    prioritized = sorted(groups, key=lambda label: not re.search(r"ranked|gameplay|bug fixes|competitive|balance", label, re.I))
+    return _roundup([groups[label] for label in prioritized])
+
+
+def parse_fortnite_thread(thread: dict) -> Patch | None:
+    slug, source_id = thread.get("slug", ""), thread.get("hashId", "")
+    if (
+        thread.get("firstParty") is not True or thread.get("channelHashId") != EPIC_BR_CHANNEL
+        or (thread.get("community") or {}).get("hashId") != EPIC_BR_COMMUNITY
+        or not re.fullmatch(r"[a-z0-9-]{1,160}", slug) or not FORTNITE_PATCH.fullmatch(slug)
+        or not re.fullmatch(r"[a-zA-Z0-9]{1,16}", source_id)
+    ):
+        return None
+    title = thread.get("title") or ""
+    posts = thread.get("paginatedPosts") or []
+    if not title or not posts or posts[0].get("hashId") != thread.get("firstPostHashId"):
+        return None
+    timestamp = thread.get("publishedAt") or ""
+    try:
+        published = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if published.tzinfo is None:
+        return None
+    summary = _fortnite_notes(posts[0].get("blocks") or [])
+    return Patch(
+        source_id, title[:256], summary,
+        f"https://communities.epicgames.com/thread/{slug}/{source_id}", published.astimezone(timezone.utc),
+    )
+
+
+async def _fetch_fortnite(session: aiohttp.ClientSession) -> list[Patch]:
+    url = f"{EPIC_API}v1/community-web/threads"
+    filters = {"channelHashId": EPIC_BR_CHANNEL, "size": 40, "filterForGeneralAudience": "false"}
+    pinned = json.loads(await _fetch_text(session, url, params={**filters, "filterForPinned": "pinned"}))
+    latest = json.loads(await _fetch_text(session, url, params={**filters, "filterForPinned": "unpinned"}))
+    candidates = set()
+    for feed in (pinned, latest):
+        items = feed.get("items") if isinstance(feed, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("Invalid Epic Games patch feed")
+        for entry in items:
+            slug, source_id = entry.get("slug") or "", entry.get("hashId") or ""
+            if FORTNITE_PATCH.fullmatch(slug) and re.fullmatch(r"[a-zA-Z0-9]{1,16}", source_id):
+                candidates.add(source_id)
+    patches = []
+    for source_id in sorted(candidates):
+        params = {"hashId": source_id, "postsPage": 0, "postsPageSize": 1}
+        thread = json.loads(await _fetch_text(session, f"{EPIC_API}thread", params=params))
+        patch = parse_fortnite_thread(thread) if isinstance(thread, dict) else None
+        if patch and patch.source_id == source_id:
+            patches.append(patch)
+    return patches
 
 
 def parse_steam(payload: dict, game: Game) -> list[Patch]:
@@ -278,7 +463,11 @@ def parse_steam(payload: dict, game: Game) -> list[Patch]:
         if not isinstance(title, str) or not re.fullmatch(r"[0-9]{1,24}", source_id):
             continue
         tagged = "patchnotes" in (item.get("tags") or [])
-        if not (tagged or (game.steam_app == 570 and DOTA_UPDATE.match(title))):
+        if game.steam_app == 252950:
+            is_patch = ROCKET_PATCH.match(title)
+        else:
+            is_patch = tagged or (game.steam_app == 570 and DOTA_UPDATE.match(title))
+        if not is_patch:
             continue
         timestamp = item.get("date")
         if type(timestamp) is not int or not 0 < timestamp < 4_102_444_800:
@@ -304,14 +493,29 @@ async def _fetch_text(session: aiohttp.ClientSession, url: str, *, params: dict 
 
 
 async def fetch_patches(session: aiohttp.ClientSession, game: Game) -> list[Patch]:
+    if game.html_source == "epic":
+        return await _fetch_fortnite(session)
     url = STEAM_NEWS_URL if game.steam_app else game.source
     params = {"appid": game.steam_app, "feeds": STEAM_FEED, "count": 20, "maxlength": 0} if game.steam_app else None
     result = await _fetch_text(session, url, params=params)
-    return parse_steam(json.loads(result), game) if game.steam_app else parse_riot(result, game.source)
+    if game.steam_app:
+        return parse_steam(json.loads(result), game)
+    if game.html_source == "ubisoft":
+        return parse_ubisoft(result, game.source)
+    if game.html_source == "blizzard":
+        return parse_overwatch(result, game.source)
+    return parse_riot(result, game.source)
 
 
 async def enrich_patch(session: aiohttp.ClientSession, game: Game, patch: Patch) -> Patch:
-    if game.steam_app:
+    if game.steam_app or game.html_source in {"blizzard", "epic"}:
         return patch
+    if game.html_source == "ubisoft":
+        document = await _fetch_text(session, patch.url)
+        sections = _div_sections(document, "updatesDetail__article__content")
+        if not sections:
+            raise ValueError("No Ubisoft patch notes found")
+        summary = riot_details(sections[0], "h1", "h2") or riot_details(sections[0])
+        return replace(patch, summary=summary)
     article = await _fetch_text(session, patch.url.rstrip("/") + "/")
     return replace(patch, summary=riot_details(article) or patch.summary)
