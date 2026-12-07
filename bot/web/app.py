@@ -36,7 +36,7 @@ from bot.database.repositories.verification_repo import VerificationRepository
 from bot.database.session import DatabaseSessionManager
 from bot.modules.stats.service import StatsService
 from bot.modules.notifications.service import NotificationService
-from bot.modules.notifications.social import SocialSourceError, instagram_configured, list_tiktok_accounts, tiktok_configured
+from bot.modules.notifications.tiktok import TikTokSourceError, list_tiktok_accounts, tiktok_configured
 from bot.modules.game_patches.service import SOURCE_ERRORS, LatestPatchPreview, configured_games, patch_channel, send_test_post
 from bot.modules.game_patches.sources import GAMES as PATCH_GAMES, visible_patch_notes
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
@@ -928,7 +928,6 @@ async def get_guild_overview(request: web.Request) -> web.Response:
         ),
         "notifications": [_serialize_notification_subscription(subscription, guild) for subscription in notifications],
         "notification_sources": {
-            "instagram": instagram_configured(bot.settings),
             "tiktok": tiktok_configured(bot.settings) and bool(request.app["oauth_settings"].panel_public_url),
             "tiktok_accounts": tiktok_accounts,
         },
@@ -1732,9 +1731,9 @@ async def tiktok_callback(request: web.Request) -> web.Response:
     return await finish_tiktok_connection(request, _session_can_manage_guild)
 
 
-def _social_notification_error(exc: SocialSourceError) -> web.Response:
+def _tiktok_notification_error(exc: TikTokSourceError) -> web.Response:
     error = str(exc)
-    status = 503 if error.endswith("_not_configured") or error == "social_api_unavailable" else 400
+    status = 503 if error.endswith("_not_configured") or error == "tiktok_api_unavailable" else 400
     return web.json_response({"error": error}, status=status)
 
 
@@ -1791,8 +1790,8 @@ async def create_notification_subscription(request: web.Request) -> web.Response
             announce_channel_id=channel.id,
             mention_role_id=mention_role.id if mention_role else None,
         )
-    except SocialSourceError as exc:
-        return _social_notification_error(exc)
+    except TikTokSourceError as exc:
+        return _tiktok_notification_error(exc)
     except ValueError:
         return web.json_response({"error": "unsupported_platform"}, status=400)
 
@@ -1860,8 +1859,8 @@ async def update_notification_subscription(request: web.Request) -> web.Response
             announce_channel_id=channel.id,
             mention_role_id=mention_role.id if mention_role else None,
         )
-    except SocialSourceError as exc:
-        return _social_notification_error(exc)
+    except TikTokSourceError as exc:
+        return _tiktok_notification_error(exc)
     except ValueError:
         return web.json_response({"error": "unsupported_platform"}, status=400)
 

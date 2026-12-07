@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import datetime
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -17,10 +16,9 @@ from bot.modules.notifications.content import NotificationContent
 TIKTOK_BASE = "https://open.tiktokapis.com/v2"
 TIKTOK_CALLBACK = "/api/notifications/tiktok/callback"
 TIKTOK_SCOPES = "user.info.basic,video.list"
-SOCIAL_PLATFORMS = frozenset({"instagram", "tiktok"})
 
 
-class SocialSourceError(ValueError):
+class TikTokSourceError(ValueError):
     pass
 
 
@@ -28,7 +26,7 @@ def _cipher(settings) -> Fernet:
     try:
         return Fernet(getattr(settings, "tiktok_token_encryption_key", ""))
     except (ValueError, TypeError):
-        raise SocialSourceError("tiktok_not_configured") from None
+        raise TikTokSourceError("tiktok_not_configured") from None
 
 
 def tiktok_configured(settings) -> bool:
@@ -42,30 +40,10 @@ def tiktok_configured(settings) -> bool:
     return uri.scheme == "https" and bool(uri.hostname) and uri.path == TIKTOK_CALLBACK and not (uri.query or uri.fragment)
 
 
-def instagram_configured(settings) -> bool:
-    return bool(
-        re.fullmatch(r"[0-9]{1,30}", getattr(settings, "instagram_business_account_id", ""))
-        and getattr(settings, "instagram_access_token", "")
-        and re.fullmatch(r"v[0-9]+\.[0-9]+", getattr(settings, "instagram_graph_version", "")),
-    )
-
-
-def normalize_social_target(platform: str, raw: str) -> str:
-    if platform == "tiktok":
-        if not re.fullmatch(r"[A-Za-z0-9_./+=-]{1,128}", raw):
-            raise SocialSourceError("tiktok_account_required")
-        return raw
-    name = raw.removeprefix("@")
-    if raw.startswith("https://"):
-        try:
-            uri = urlsplit(raw)
-        except ValueError:
-            raise SocialSourceError("instagram_invalid_username") from None
-        if uri.netloc.lower() in {"instagram.com", "www.instagram.com"}:
-            name = uri.path.strip("/")
-    if not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", name):
-        raise SocialSourceError("instagram_invalid_username")
-    return name.lower()
+def normalize_tiktok_target(raw: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_./+=-]{1,128}", raw):
+        raise TikTokSourceError("tiktok_account_required")
+    return raw
 
 
 async def list_tiktok_accounts(db, guild_id: int) -> list[dict]:
@@ -101,75 +79,21 @@ def _records(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
-def _instagram_posts(media: list, target: str) -> list[NotificationContent]:
-    posts = []
-    for row in media:
-        if not isinstance(row, dict):
-            continue
-        url = _media_url(row.get("permalink"), ("instagram.com",))
-        post_id = row.get("id")
-        try:
-            published = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
-            if published.tzinfo is None:
-                continue
-        except (KeyError, AttributeError, TypeError, ValueError):
-            continue
-        if not url or not isinstance(post_id, str) or not post_id.isascii() or not post_id.isdecimal():
-            continue
-        product = row.get("media_product_type")
-        if product == "STORY":
-            continue
-        kind = "Neues Reel" if product == "REELS" or "/reel/" in url else "Neuer Instagram-Beitrag"
-        image = row.get("media_url") if row.get("media_type") == "IMAGE" else row.get("thumbnail_url")
-        posts.append(NotificationContent(
-            post_id, kind, url, "@" + target, _caption(row.get("caption")),
-            _media_url(image), "Instagram", int(published.timestamp()),
-        ))
-    return posts
-
-
-async def fetch_instagram_posts(client: aiohttp.ClientSession, settings, target: str) -> list[NotificationContent]:
-    if not instagram_configured(settings):
-        raise SocialSourceError("instagram_not_configured")
-    fields = (
-        f"business_discovery.username({target})"
-        "{username,media.limit(25){id,caption,permalink,media_type,media_product_type,media_url,thumbnail_url,timestamp}}"
-    )
-    try:
-        async with client.get(
-            f"https://graph.facebook.com/{settings.instagram_graph_version}/{settings.instagram_business_account_id}",
-            params={"fields": fields}, headers={"Authorization": f"Bearer {settings.instagram_access_token}"},
-            allow_redirects=False,
-        ) as response:
-            body = _object(await response.json(content_type=None))
-            error = _object(body.get("error"))
-            if error.get("code") in (10, 190, 200) or response.status in (401, 403):
-                raise SocialSourceError("instagram_authorization_failed")
-            if response.status == 400 or (response.status == 200 and not _object(body.get("business_discovery"))):
-                raise SocialSourceError("instagram_profile_unavailable")
-            if response.status != 200:
-                raise SocialSourceError("social_api_unavailable")
-    except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
-        raise SocialSourceError("social_api_unavailable") from None
-    profile = body["business_discovery"]
-    return _instagram_posts(_records(_object(profile.get("media")).get("data")), target)
-
-
 async def _tiktok_request(client: aiohttp.ClientSession, method: str, path: str, **kwargs) -> dict:
     try:
         async with client.request(method, TIKTOK_BASE + path, allow_redirects=False, **kwargs) as response:
             data = await response.json(content_type=None)
             if not isinstance(data, dict):
-                raise SocialSourceError("social_api_unavailable")
+                raise TikTokSourceError("tiktok_api_unavailable")
             error = data.get("error")
             code = error.get("code") if isinstance(error, dict) else error
             if response.status == 401 or code in ("invalid_grant", "access_token_invalid", "scope_not_authorized", "scope_permission_missed"):
-                raise SocialSourceError("tiktok_reconnect_required")
+                raise TikTokSourceError("tiktok_reconnect_required")
             if response.status != 200 or code not in (None, "ok"):
-                raise SocialSourceError("social_api_unavailable")
+                raise TikTokSourceError("tiktok_api_unavailable")
             return data
     except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
-        raise SocialSourceError("social_api_unavailable") from None
+        raise TikTokSourceError("tiktok_api_unavailable") from None
 
 
 async def _tiktok_tokens(client: aiohttp.ClientSession, settings, **grant) -> dict:
@@ -186,11 +110,11 @@ async def _tiktok_tokens(client: aiohttp.ClientSession, settings, **grant) -> di
             raise ValueError
         if min(expires, refresh_expires) <= 0:
             raise ValueError
-        normalize_social_target("tiktok", uid)
+        normalize_tiktok_target(uid)
     except (TypeError, ValueError, KeyError):
-        raise SocialSourceError("social_api_unavailable") from None
+        raise TikTokSourceError("tiktok_api_unavailable") from None
     if not set(TIKTOK_SCOPES.split(",")).issubset(scopes):
-        raise SocialSourceError("tiktok_scope_required")
+        raise TikTokSourceError("tiktok_scope_required")
     return payload
 
 
@@ -206,7 +130,7 @@ def _save_tokens(account: TikTokAccount, cipher: Fernet, tokens: dict) -> None:
 async def connect_tiktok(client: aiohttp.ClientSession, bot, guild_id: int, code: str) -> None:
     settings = bot.settings
     if not tiktok_configured(settings):
-        raise SocialSourceError("tiktok_not_configured")
+        raise TikTokSourceError("tiktok_not_configured")
     cipher = _cipher(settings)
     tokens = await _tiktok_tokens(
         client, settings, grant_type="authorization_code", code=code, redirect_uri=settings.tiktok_redirect_uri,
@@ -218,7 +142,7 @@ async def connect_tiktok(client: aiohttp.ClientSession, bot, guild_id: int, code
     )
     user = _object(_object(profile.get("data")).get("user"))
     if user.get("open_id") != uid or not user.get("display_name"):
-        raise SocialSourceError("social_api_unavailable")
+        raise TikTokSourceError("tiktok_api_unavailable")
     await bot.guild_config.ensure_guild(bot.database, guild_id)
     async with bot.database.session() as db:
         account = await db.get(TikTokAccount, uid, with_for_update=True)
@@ -241,19 +165,19 @@ async def connect_tiktok(client: aiohttp.ClientSession, bot, guild_id: int, code
 
 async def _tiktok_access(client: aiohttp.ClientSession, bot, guild_id: int, uid: str, *, rejected_access: str | None = None) -> tuple[str, str]:
     if not tiktok_configured(bot.settings):
-        raise SocialSourceError("tiktok_not_configured")
+        raise TikTokSourceError("tiktok_not_configured")
     cipher = _cipher(bot.settings)
     async with bot.database.session() as db:
         if await db.get(TikTokGuildLink, (guild_id, uid)) is None:
-            raise SocialSourceError("tiktok_account_required")
+            raise TikTokSourceError("tiktok_account_required")
         account = await db.get(TikTokAccount, uid, with_for_update=True)
         now = time.time()
         if account is None or account.refresh_expires_at <= now:
-            raise SocialSourceError("tiktok_reconnect_required")
+            raise TikTokSourceError("tiktok_reconnect_required")
         try:
             credentials = json.loads(cipher.decrypt(account.credentials.encode("ascii")))
         except (InvalidToken, ValueError):
-            raise SocialSourceError("tiktok_reconnect_required") from None
+            raise TikTokSourceError("tiktok_reconnect_required") from None
         if account.access_expires_at > now + 60 and credentials["access_token"] != rejected_access:
             return account.display_name, credentials["access_token"]
         try:
@@ -261,15 +185,15 @@ async def _tiktok_access(client: aiohttp.ClientSession, bot, guild_id: int, uid:
                 client, bot.settings, grant_type="refresh_token", refresh_token=credentials["refresh_token"],
             )
             if tokens["open_id"] != uid:
-                raise SocialSourceError("tiktok_reconnect_required")
-        except SocialSourceError as exc:
+                raise TikTokSourceError("tiktok_reconnect_required")
+        except TikTokSourceError as exc:
             if str(exc) not in {"tiktok_reconnect_required", "tiktok_scope_required"}:
                 raise
             account.refresh_expires_at = 0
         else:
             _save_tokens(account, cipher, tokens)
             return account.display_name, tokens["access_token"]
-    raise SocialSourceError("tiktok_reconnect_required")
+    raise TikTokSourceError("tiktok_reconnect_required")
 
 
 def _tiktok_posts(videos: list, name: str) -> list[NotificationContent]:
@@ -303,7 +227,7 @@ async def fetch_tiktok_posts(client: aiohttp.ClientSession, bot, guild_id: int, 
 
     try:
         payload = await videos(access)
-    except SocialSourceError as exc:
+    except TikTokSourceError as exc:
         if str(exc) != "tiktok_reconnect_required":
             raise
         name, access = await _tiktok_access(client, bot, guild_id, uid, rejected_access=access)

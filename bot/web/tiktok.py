@@ -6,10 +6,10 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 import aiohttp
 from aiohttp import web
 
-from bot.modules.notifications.social import (
+from bot.modules.notifications.tiktok import (
     TIKTOK_CALLBACK,
     TIKTOK_SCOPES,
-    SocialSourceError,
+    TikTokSourceError,
     connect_tiktok,
     tiktok_configured,
 )
@@ -86,7 +86,7 @@ async def finish_tiktok_connection(request: web.Request, can_manage) -> web.Resp
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as client:
                 await connect_tiktok(client, bot, guild_id, code)
             outcome = "connected"
-        except SocialSourceError as exc:
+        except TikTokSourceError as exc:
             outcome = str(exc)
     panel = request.app["oauth_settings"].panel_public_url
     response = _redirect(f"{panel}/?" + urlencode({"tiktok_notification": outcome, "tiktok_guild": guild_id}))

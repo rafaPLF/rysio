@@ -24,9 +24,6 @@ class Settings:
     twitch_client_secret: str = ""
     kick_client_id: str = ""
     kick_client_secret: str = ""
-    instagram_business_account_id: str = ""
-    instagram_access_token: str = field(default="", repr=False)
-    instagram_graph_version: str = "v27.0"
     tiktok_client_key: str = ""
     tiktok_client_secret: str = field(default="", repr=False)
     tiktok_redirect_uri: str = ""
@@ -96,9 +93,6 @@ def get_settings() -> Settings:
         twitch_client_secret=os.getenv("TWITCH_CLIENT_SECRET", "").strip(),
         kick_client_id=os.getenv("KICK_CLIENT_ID", "").strip(),
         kick_client_secret=os.getenv("KICK_CLIENT_SECRET", "").strip(),
-        instagram_business_account_id=os.getenv("INSTAGRAM_BUSINESS_ACCOUNT_ID", "").strip(),
-        instagram_access_token=os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip(),
-        instagram_graph_version=os.getenv("INSTAGRAM_GRAPH_VERSION", "v27.0").strip(),
         tiktok_client_key=os.getenv("TIKTOK_CLIENT_KEY", "").strip(),
         tiktok_client_secret=os.getenv("TIKTOK_CLIENT_SECRET", "").strip(),
         tiktok_redirect_uri=os.getenv("TIKTOK_REDIRECT_URI", "").strip(),
