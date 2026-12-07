@@ -10,6 +10,7 @@ from bot.database.models.admin import (
 )
 from bot.database.models.audit_log import AuditLog
 from bot.database.models.founder import FounderApplication
+from bot.database.models.game_patch import GamePatchDelivery, GamePatchRelease, GamePatchSettings
 from bot.database.models.guild import Guild
 from bot.database.models.guild_settings import GuildSettings
 from bot.database.models.guild_statistics import GuildMemberStatisticsBucket, GuildStatisticsSnapshot
@@ -29,6 +30,9 @@ __all__ = [
     "BotMaintenance",
     "AuditLog",
     "FounderApplication",
+    "GamePatchDelivery",
+    "GamePatchRelease",
+    "GamePatchSettings",
     "Guild",
     "GuildActivity",
     "GuildFeatureToggle",

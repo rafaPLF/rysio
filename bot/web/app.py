@@ -19,6 +19,7 @@ from aiohttp import web
 from sqlalchemy import text
 
 from bot.database.models.admin import AdminAnnouncement
+from bot.database.models.game_patch import GamePatchSettings
 from bot.database.repositories.admin_repo import MANAGEABLE_FEATURES, AdminRepository
 from bot.database.repositories.audit_log_repo import AuditLogRepository
 from bot.database.repositories.guild_repo import GuildRepository
@@ -32,6 +33,8 @@ from bot.database.repositories.verification_repo import VerificationRepository
 from bot.database.session import DatabaseSessionManager
 from bot.modules.stats.service import StatsService
 from bot.modules.notifications.service import NotificationService
+from bot.modules.game_patches.service import configured_games, patch_channel, send_test_post
+from bot.modules.game_patches.sources import GAMES as PATCH_GAMES
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
 from bot.modules.translation.service import FEATURE_KEY as TRANSLATION_FEATURE_KEY
 from bot.modules.translation.service import PREMIUM_FEATURE as TRANSLATION_PREMIUM_FEATURE
@@ -1285,6 +1288,101 @@ async def guild_translation_settings(request: web.Request) -> web.Response:
             )
             enabled = requested
     return web.json_response({**status, "enabled": enabled}, headers=headers)
+
+
+def _patch_channel_id(value: object) -> int | None:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,19}", value):
+        return None
+    channel_id = int(value)
+    return channel_id if 0 < channel_id < 2**63 else None
+
+
+def _game_patch_settings_payload(guild: discord.Guild, settings: GamePatchSettings | None) -> dict:
+    watched = settings.games if settings else {}
+    return {
+        "default_channel_id": str(settings.default_channel_id) if settings else "",
+        "games": [
+            {"id": key, "name": game.name, "enabled": key in watched,
+             "channel_id": str(watched[key]["channel_id"]) if key in watched and watched[key]["channel_id"] else ""}
+            for key, game in PATCH_GAMES.items()
+        ],
+        "channels": [
+            {"id": str(channel.id), "name": channel.name, "can_post": patch_channel(guild, channel.id) is not None}
+            for channel in guild.text_channels
+        ],
+    }
+
+
+async def guild_game_patch_settings(request: web.Request) -> web.Response:
+    guild = await _get_authorized_guild(request)
+    if guild is None:
+        return _forbidden("guild_not_accessible")
+    if not await _session_can_manage_guild(request, guild):
+        return _forbidden("manage_guild_required")
+    database = request.app["database"]
+    if request.method == "GET":
+        async with database.session() as db:
+            settings = await db.get(GamePatchSettings, guild.id)
+        return web.json_response(_game_patch_settings_payload(guild, settings))
+
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(data, dict) or not isinstance(data.get("games"), dict):
+        return web.json_response({"error": "invalid_patch_settings"}, status=400)
+    default_value = data.get("default_channel_id")
+    default_id = _patch_channel_id(default_value)
+    if default_id is None and (default_value not in (None, "") or data["games"]):
+        return web.json_response({"error": "default_channel_required"}, status=400)
+
+    games = {}
+    for game, override in data["games"].items():
+        channel_id = _patch_channel_id(override)
+        if game not in PATCH_GAMES or (override not in (None, "") and channel_id is None):
+            return web.json_response({"error": "invalid_patch_settings"}, status=400)
+        games[game] = channel_id
+    destinations = {channel_id for channel_id in (default_id, *games.values()) if channel_id is not None}
+    if any(patch_channel(guild, channel_id) is None for channel_id in destinations):
+        return web.json_response({"error": "patch_channel_unavailable"}, status=400)
+
+    async with request.app["game_patch_settings_lock"], database.session() as db:
+        settings = await db.get(GamePatchSettings, guild.id)
+        if default_id is None:
+            if settings is not None:
+                await db.delete(settings)
+            settings = None
+        else:
+            watches = configured_games(default_id, games, settings, datetime.now(timezone.utc))
+            if settings is None:
+                settings = GamePatchSettings(guild_id=guild.id)
+                db.add(settings)
+            settings.games = watches
+            settings.default_channel_id = default_id
+    return web.json_response(_game_patch_settings_payload(guild, settings))
+
+
+async def guild_game_patch_test(request: web.Request) -> web.Response:
+    guild = await _get_authorized_guild(request)
+    if guild is None:
+        return _forbidden("guild_not_accessible")
+    if not await _session_can_manage_guild(request, guild):
+        return _forbidden("manage_guild_required")
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(data, dict) or not isinstance(data.get("game"), str) or data["game"] not in PATCH_GAMES:
+        return web.json_response({"error": "invalid_patch_settings"}, status=400)
+    channel_id = _patch_channel_id(data.get("channel_id"))
+    channel = patch_channel(guild, channel_id) if channel_id is not None else None
+    if channel is None:
+        return web.json_response({"error": "patch_channel_unavailable"}, status=400)
+    try:
+        message = await send_test_post(channel, data["game"])
+    except (discord.HTTPException, TimeoutError, OSError):
+        return web.json_response({"error": "patch_post_failed"}, status=502)
+    return web.json_response({"message_url": message.jump_url})
 
 
 async def get_guild_join_to_create(request: web.Request) -> web.Response:
@@ -3150,6 +3248,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app["founder_oauth_states"] = {}
     app["founder_sessions"] = {}
     app["founder_review_lock"] = asyncio.Lock()
+    app["game_patch_settings_lock"] = asyncio.Lock()
     app["notification_service"] = NotificationService()
     app["stats_service"] = StatsService()
     app["oauth_settings"] = create_oauth_settings(
@@ -3207,6 +3306,9 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_delete("/api/guilds/{guild_id:\\d+}/join-to-create", delete_join_to_create_settings)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/translation", guild_translation_settings)
     app.router.add_put("/api/guilds/{guild_id:\\d+}/translation", guild_translation_settings)
+    app.router.add_get("/api/guilds/{guild_id:\\d+}/patch-updates", guild_game_patch_settings)
+    app.router.add_put("/api/guilds/{guild_id:\\d+}/patch-updates", guild_game_patch_settings)
+    app.router.add_post("/api/guilds/{guild_id:\\d+}/patch-updates/test", guild_game_patch_test)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/verification", get_guild_verification)
     app.router.add_put("/api/guilds/{guild_id:\\d+}/verification", save_verification_settings)
     app.router.add_delete("/api/guilds/{guild_id:\\d+}/verification", delete_verification_settings)
