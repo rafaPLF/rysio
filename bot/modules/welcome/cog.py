@@ -78,8 +78,11 @@ class WelcomeGroup(app_commands.Group):
             )
             return
 
-        selected_style = style.value if style else WELCOME_STYLE_NEON
-        await interaction.client.guild_config.ensure_guild(interaction.client.database, interaction.guild.id)  # type: ignore[attr-defined]
+        config = interaction.client.guild_config  # type: ignore[attr-defined]
+        database = interaction.client.database  # type: ignore[attr-defined]
+        await config.ensure_guild(database, interaction.guild.id)
+        settings = await config.get_settings(database, interaction.guild.id)
+        selected_style = style.value if style else (settings and settings.welcome_style) or WELCOME_STYLE_RYSIO
         await interaction.client.guild_config.set_welcome(  # type: ignore[attr-defined]
             interaction.client.database,
             interaction.guild.id,
@@ -140,7 +143,7 @@ class WelcomeGroup(app_commands.Group):
             interaction.guild.id,
             False,
             None,
-            WELCOME_STYLE_NEON,
+            WELCOME_STYLE_RYSIO,
         )
         await interaction.response.send_message("Welcome-Nachrichten wurden deaktiviert.", ephemeral=True)
 

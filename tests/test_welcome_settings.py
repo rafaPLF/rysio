@@ -9,7 +9,11 @@ from PIL import Image
 from sqlalchemy import create_engine, text
 
 from bot.database.session import DatabaseSessionManager
-from bot.modules.welcome.service import WELCOME_STYLE_MADANINE, WELCOME_STYLE_SUKRU, render_welcome_message, send_welcome_message
+from bot.modules.welcome.cog import WelcomeGroup
+from bot.modules.welcome.service import (
+    WELCOME_STYLE_MADANINE, WELCOME_STYLE_NEON, WELCOME_STYLE_RYSIO, WELCOME_STYLE_SUKRU,
+    render_welcome_message, send_welcome_message,
+)
 from bot.services.guild_config_service import GuildConfigService
 from bot.web.app import delete_welcome_settings, save_welcome_settings
 
@@ -93,7 +97,7 @@ class WelcomeSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["allowed_mentions"].to_dict(), {"parse": [], "users": [42]})
         self.assertLessEqual(len(render_welcome_message("{server}" * 100, "", "🦊" * 80).encode("utf-16-le")), 4000)
 
-    async def test_premium_cards_can_be_saved_and_send_a_png(self):
+    async def test_cards_can_be_saved_and_send_a_png(self):
         avatar = BytesIO()
         Image.new("RGB", (256, 256), "#206140").save(avatar, "PNG")
         asset = Mock()
@@ -103,14 +107,22 @@ class WelcomeSettingsTests(unittest.IsolatedAsyncioTestCase):
             guild=SimpleNamespace(name="Community", member_count=326, id=122), display_avatar=asset,
         )
         channel = SimpleNamespace(send=AsyncMock())
-        for style, avatar_x in ((WELCOME_STYLE_MADANINE, 605), (WELCOME_STYLE_SUKRU, 693)):
+        styles = (
+            (WELCOME_STYLE_RYSIO, (586, 394), False),
+            (WELCOME_STYLE_NEON, (268, 265), False),
+            (WELCOME_STYLE_MADANINE, (605, 400), True),
+            (WELCOME_STYLE_SUKRU, (693, 400), True),
+        )
+        for style, avatar_center, premium_required in styles:
             with self.subTest(style=style):
                 payload = {"welcome_channel_id": "22", "welcome_style": style}
                 self.bot.premium.has_feature = lambda *_: False
-                denied = await save_welcome_settings(self.request(payload))
-                self.assertEqual(denied.status, 403)
-                self.bot.premium.has_feature = lambda *_: True
                 saved = await save_welcome_settings(self.request(payload))
+                if premium_required:
+                    self.assertEqual(saved.status, 403)
+                    self.bot.premium.has_feature = lambda *_: True
+                    saved = await save_welcome_settings(self.request(payload))
+                self.assertEqual(saved.status, 200)
                 self.assertEqual(json.loads(saved.body)["welcome"]["welcome_style"], style)
 
                 await send_welcome_message(self.bot, member, channel=channel, style=style)
@@ -118,7 +130,21 @@ class WelcomeSettingsTests(unittest.IsolatedAsyncioTestCase):
                 with Image.open(BytesIO(file.fp.read())) as preview:
                     self.assertEqual(preview.size, (1200, 540))
                     self.assertEqual(preview.format, "PNG")
-                    self.assertEqual(preview.getpixel((avatar_x, 400)), (32, 97, 64))
+                    self.assertEqual(preview.getpixel(avatar_center), (32, 97, 64))
+
+    async def test_discord_setup_defaults_to_rysio_and_remembers_an_explicit_style(self):
+        interaction = SimpleNamespace(
+            client=self.bot, guild=self.guild, user=object(), response=SimpleNamespace(send_message=AsyncMock()),
+        )
+        group = WelcomeGroup()
+        with patch("bot.modules.welcome.cog.can_manage_guild", return_value=True):
+            await group.setup.callback(group, interaction, self.channel)
+            settings = await self.config.get_settings(self.database, self.guild.id)
+            self.assertEqual(settings.welcome_style, WELCOME_STYLE_RYSIO)
+            await group.setup.callback(group, interaction, self.channel, SimpleNamespace(value=WELCOME_STYLE_NEON))
+            await group.setup.callback(group, interaction, self.channel)
+            settings = await self.config.get_settings(self.database, self.guild.id)
+            self.assertEqual(settings.welcome_style, WELCOME_STYLE_NEON)
 
     def test_existing_database_gains_nullable_column(self):
         engine = create_engine("sqlite:///:memory:")
