@@ -150,11 +150,15 @@ class GuildRepository:
         channel_id: int | None,
         style: str,
         default_language: str,
+        *,
+        message: str | None = None,
     ) -> GuildSettings:
         await self.ensure_guild(guild_id, default_language)
         settings = await self.ensure_settings(guild_id)
         settings.welcome_enabled = enabled
         settings.welcome_channel_id = channel_id
         settings.welcome_style = style
+        if message is not None:
+            settings.welcome_message = message or None
         await self.session.flush()
         return settings

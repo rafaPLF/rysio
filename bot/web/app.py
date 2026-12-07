@@ -378,6 +378,7 @@ def _serialize_welcome_settings(settings, guild: discord.Guild) -> dict[str, Any
         "welcome_channel_id": str(settings.welcome_channel_id) if settings and settings.welcome_channel_id else None,
         "welcome_channel_name": channel.name if isinstance(channel, discord.TextChannel) else None,
         "welcome_style": settings.welcome_style if settings and settings.welcome_style else "rysio_card",
+        "welcome_message": settings.welcome_message if settings else None,
     }
 
 
@@ -865,6 +866,7 @@ async def get_guild_overview(request: web.Request) -> web.Response:
         note_repo = TicketNoteRepository(session)
         verification_repo = VerificationRepository(session)
         settings = await guild_repo.ensure_settings(guild.id)
+        language = await guild_repo.get_language(guild.id) or bot.guild_config.get_default_language()
         plan = await premium_repo.get_active_plan(guild.id)
         verification = await verification_repo.get_settings(guild.id)
         notifications = await notification_repo.list_for_guild(guild.id)
@@ -888,6 +890,7 @@ async def get_guild_overview(request: web.Request) -> web.Response:
             "name": guild.name,
             "icon": str(guild.icon.url) if guild.icon else None,
             "member_count": guild.member_count,
+            "language": language,
         },
         "premium": {
             "plan": plan,
@@ -1531,38 +1534,52 @@ async def save_welcome_settings(request: web.Request) -> web.Response:
     except json.JSONDecodeError:
         return web.json_response({"error": "invalid_json"}, status=400)
 
-    channel_id_raw = str(payload.get("welcome_channel_id", "")).strip()
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "invalid_json"}, status=400)
+    enabled = payload.get("enabled", True)
+    if not isinstance(enabled, bool):
+        return web.json_response({"error": "invalid_welcome_enabled"}, status=400)
+    message = payload.get("welcome_message")
+    if "welcome_message" in payload:
+        if not isinstance(message, str) or len(message.strip()) > 1000:
+            return web.json_response({"error": "invalid_welcome_message"}, status=400)
+        message = message.strip()
+
+    channel_id_raw = str(payload.get("welcome_channel_id") or "").strip()
     style = str(payload.get("welcome_style", "rysio_card")).strip() or "rysio_card"
     if style not in {"neon_card", "rysio_card", WELCOME_STYLE_SUKRU}:
         return web.json_response({"error": "unsupported_welcome_style"}, status=400)
-    if not channel_id_raw:
+    if enabled and not channel_id_raw:
         return web.json_response({"error": "missing_welcome_channel_id"}, status=400)
 
-    try:
-        channel_id = int(channel_id_raw)
-    except ValueError:
-        return web.json_response({"error": "invalid_welcome_channel_id"}, status=400)
-
-    channel = guild.get_channel(channel_id)
-    if not isinstance(channel, discord.TextChannel):
-        return web.json_response({"error": "welcome_channel_not_found"}, status=404)
+    channel = None
+    if channel_id_raw:
+        try:
+            channel_id = int(channel_id_raw)
+        except ValueError:
+            return web.json_response({"error": "invalid_welcome_channel_id"}, status=400)
+        channel = guild.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            return web.json_response({"error": "welcome_channel_not_found"}, status=404)
 
     bot = request.app["bot"]
     async with bot.database.session() as session:
         premium_repo = PremiumRepository(session)
         plan = await premium_repo.get_active_plan(guild.id)
-    if style == WELCOME_STYLE_SUKRU and not bot.premium.has_feature(plan, "welcome.custom_cards"):  # type: ignore[attr-defined]
+    if enabled and style == WELCOME_STYLE_SUKRU and not bot.premium.has_feature(plan, "welcome.custom_cards"):  # type: ignore[attr-defined]
         return _forbidden("premium_required")
 
-    bot_member = guild.me or guild.get_member(bot.user.id)
-    if bot_member is None:
-        return web.json_response({"error": "bot_member_missing"}, status=500)
+    if enabled and channel is not None:
+        bot_member = guild.me or guild.get_member(bot.user.id)
+        if bot_member is None:
+            return web.json_response({"error": "bot_member_missing"}, status=500)
+        permissions = channel.permissions_for(bot_member)
+        if not (permissions.view_channel and permissions.send_messages and permissions.embed_links and permissions.attach_files):
+            return web.json_response({"error": "missing_welcome_channel_permissions"}, status=400)
 
-    permissions = channel.permissions_for(bot_member)
-    if not (permissions.view_channel and permissions.send_messages and permissions.embed_links and permissions.attach_files):
-        return web.json_response({"error": "missing_welcome_channel_permissions"}, status=400)
-
-    await bot.guild_config.set_welcome(bot.database, guild.id, True, channel.id, style)  # type: ignore[attr-defined]
+    await bot.guild_config.set_welcome(  # type: ignore[attr-defined]
+        bot.database, guild.id, enabled, channel.id if channel else None, style, message=message,
+    )
     settings = await bot.guild_config.get_settings(bot.database, guild.id)  # type: ignore[attr-defined]
     return web.json_response({"updated": True, "welcome": _serialize_welcome_settings(settings, guild)})
 
@@ -1575,7 +1592,7 @@ async def delete_welcome_settings(request: web.Request) -> web.Response:
         return _forbidden("guild_manage_required")
 
     bot = request.app["bot"]
-    await bot.guild_config.set_welcome(bot.database, guild.id, False, None, "rysio_card")  # type: ignore[attr-defined]
+    await bot.guild_config.set_welcome(bot.database, guild.id, False, None, "rysio_card", message="")  # type: ignore[attr-defined]
     settings = await bot.guild_config.get_settings(bot.database, guild.id)  # type: ignore[attr-defined]
     return web.json_response({"deleted": True, "welcome": _serialize_welcome_settings(settings, guild)})
 
@@ -1604,7 +1621,9 @@ async def preview_welcome_settings(request: web.Request) -> web.Response:
     if not isinstance(channel, discord.TextChannel):
         return web.json_response({"error": "welcome_channel_not_found"}, status=404)
 
-    await send_welcome_message(bot, member, channel=channel, style=settings.welcome_style or "rysio_card")
+    await send_welcome_message(
+        bot, member, channel=channel, style=settings.welcome_style or "rysio_card", message=settings.welcome_message,
+    )
     return web.json_response({"preview_sent": True, "channel_id": str(channel.id)})
 
 

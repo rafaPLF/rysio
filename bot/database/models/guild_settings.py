@@ -30,3 +30,4 @@ class GuildSettings(Base):
     welcome_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     welcome_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     welcome_style: Mapped[str] = mapped_column(String(32), default="rysio_card")
+    welcome_message: Mapped[str | None] = mapped_column(Text, nullable=True)

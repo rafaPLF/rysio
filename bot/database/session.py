@@ -90,6 +90,8 @@ class DatabaseSessionManager:
             connection.execute(text("ALTER TABLE guild_settings ADD COLUMN welcome_channel_id BIGINT"))
         if "welcome_style" not in guild_settings_columns:
             connection.execute(text("ALTER TABLE guild_settings ADD COLUMN welcome_style VARCHAR(32) DEFAULT 'rysio_card'"))
+        if "welcome_message" not in guild_settings_columns:
+            connection.execute(text("ALTER TABLE guild_settings ADD COLUMN welcome_message TEXT"))
 
         if "notification_subscriptions" not in tables:
             return

@@ -119,7 +119,10 @@ class WelcomeGroup(app_commands.Group):
             return
 
         await interaction.response.defer(ephemeral=True)
-        await send_welcome_message(interaction.client, interaction.user, channel=channel, style=settings.welcome_style or WELCOME_STYLE_RYSIO)
+        await send_welcome_message(
+            interaction.client, interaction.user, channel=channel,
+            style=settings.welcome_style or WELCOME_STYLE_RYSIO, message=settings.welcome_message,
+        )
         await interaction.followup.send(f"Preview wurde in {channel.mention} gesendet.", ephemeral=True)
 
     @app_commands.command(name="disable", description="Deaktiviert Welcome-Nachrichten fuer diesen Server.")
@@ -160,7 +163,10 @@ class WelcomeCog(commands.Cog):
             return
 
         try:
-            await send_welcome_message(self.bot, member, channel=channel, style=settings.welcome_style or WELCOME_STYLE_RYSIO)
+            await send_welcome_message(
+                self.bot, member, channel=channel,
+                style=settings.welcome_style or WELCOME_STYLE_RYSIO, message=settings.welcome_message,
+            )
         except discord.HTTPException:
             return
 

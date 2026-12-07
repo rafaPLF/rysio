@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from io import BytesIO
 from pathlib import Path
 
@@ -373,6 +374,7 @@ async def send_welcome_message(
     *,
     channel: discord.TextChannel,
     style: str = "rysio_card",
+    message: str | None = None,
 ) -> discord.Message:
     member_count = member.guild.member_count or 0
     language = await bot.guild_config.get_language(  # type: ignore[attr-defined]
@@ -405,6 +407,14 @@ async def send_welcome_message(
     file = discord.File(image, filename="welcome-card.png")
     embed = discord.Embed(color=discord.Color.blue())
     embed.set_image(url="attachment://welcome-card.png")
+    if message:
+        content = render_welcome_message(message, member.mention, discord.utils.escape_markdown(member.guild.name))
+        return await channel.send(
+            content=content,
+            embed=embed,
+            file=file,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member], replied_user=False),
+        )
     if language.lower().startswith("pl"):
         embed.description = f"{member.mention} witaj na **{member.guild.name}**."
     elif language.lower().startswith("en"):
@@ -412,3 +422,10 @@ async def send_welcome_message(
     else:
         embed.description = f"{member.mention} willkommen auf **{member.guild.name}**."
     return await channel.send(content=member.mention, embed=embed, file=file)
+
+
+def render_welcome_message(template: str, user: str, server: str) -> str:
+    substitutions = {"user": user, "server": server}
+    content = re.sub(r"\{(user|server)\}", lambda match: substitutions[match.group(1)], template)
+    encoded = content.encode("utf-16-le")
+    return content if len(encoded) <= 4000 else encoded[:3998].decode("utf-16-le", errors="ignore") + "…"

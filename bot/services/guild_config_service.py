@@ -124,10 +124,12 @@ class GuildConfigService:
         enabled: bool,
         channel_id: int | None,
         style: str,
+        *,
+        message: str | None = None,
     ) -> None:
         async with database.session() as session:
             repo = GuildRepository(session)
-            await repo.set_welcome(guild_id, enabled, channel_id, style, self.default_language)
+            await repo.set_welcome(guild_id, enabled, channel_id, style, self.default_language, message=message)
 
     async def get_mod_role_ids(self, database: DatabaseSessionManager, guild_id: int) -> list[int]:
         settings = await self.get_settings(database, guild_id)
