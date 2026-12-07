@@ -5,15 +5,18 @@ from io import BytesIO
 from pathlib import Path
 
 import discord
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 
 WELCOME_STYLE_NEON = "neon_card"
 WELCOME_STYLE_RYSIO = "rysio_card"
 WELCOME_STYLE_SUKRU = "sukru_card"
+WELCOME_STYLE_MADANINE = "madanine_card"
+PREMIUM_WELCOME_STYLES = frozenset({WELCOME_STYLE_SUKRU, WELCOME_STYLE_MADANINE})
 ASSET_ROOT = Path(__file__).resolve().parents[2] / "assets" / "welcome"
 RYSIO_ART_PATH = ASSET_ROOT / "rysioohnebg.png"
 SUKRU_ART_PATH = ASSET_ROOT / "sukru_logo.png"
+MADANINE_ART_PATH = ASSET_ROOT / "madanine-mascot.png"
 
 
 def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -368,6 +371,61 @@ async def build_sukru_welcome_card(
     return output
 
 
+async def build_madanine_welcome_card(
+    member: discord.Member,
+    *,
+    member_count: int,
+    language: str = "de",
+) -> BytesIO:
+    canvas = Image.new("RGBA", (1200, 540), "#fff3dc")
+    draw = ImageDraw.Draw(canvas)
+    ink = "#351429"
+    draw.rounded_rectangle((24, 24, 510, 516), radius=52, fill="#ffb258")
+    draw.ellipse((63, 64, 470, 471), fill="#ffc77f")
+    with Image.open(MADANINE_ART_PATH) as source:
+        mascot = _trim_transparent_edges(source)
+    mascot.thumbnail((412, 427), Image.Resampling.LANCZOS)
+    canvas.alpha_composite(mascot, (267 - mascot.width // 2, 270 - mascot.height // 2))
+
+    locale = language.lower().split("-")[0]
+    greeting, member_label = {
+        "en": ("Welcome!", "Member"),
+        "pl": ("Witaj!", "Członek"),
+    }.get(locale, ("Willkommen!", "Mitglied"))
+    draw.text((558, 81), "MADANINE", font=_load_font(30, bold=True), fill="#236140", anchor="lt")
+    draw.text((766, 84), "COMMUNITY", font=_load_font(23, bold=True), fill="#713345", anchor="lt")
+    draw.line((558, 137, 1134, 137), fill="#edcba8", width=3)
+    draw.text((558, 170), greeting, font=_load_font(47, bold=True), fill="#954124", anchor="lt")
+
+    name = member.display_name
+    font = _fit_text(draw, name, max_width=572, start_size=68, bold=True)
+    if draw.textlength(name, font=font) > 572:
+        while draw.textlength(name + "…", font=font) > 572:
+            name = name[:-1]
+        name += "…"
+    draw.text((558, 238), name, font=font, fill=ink, anchor="lt")
+
+    avatar_bytes = await member.display_avatar.replace(size=256).read()
+    with Image.open(BytesIO(avatar_bytes)) as source:
+        avatar = ImageOps.fit(source.convert("RGB"), (102, 102))
+    mask = Image.new("L", (102, 102))
+    ImageDraw.Draw(mask).ellipse((0, 0, 101, 101), fill=255)
+    draw.ellipse((552, 346, 665, 459), fill="#d77235")
+    canvas.paste(avatar, (558, 352), mask)
+
+    if member_count > 0:
+        badge = f"{member_label} #{member_count}"
+        badge_font = _load_font(27, bold=True)
+        badge_width = draw.textlength(badge, font=badge_font) + 52
+        draw.rounded_rectangle((688, 375, 688 + badge_width, 430), radius=27, fill="#351429")
+        draw.text((714, 402), badge, font=badge_font, fill="#fff3dc", anchor="lm")
+
+    output = BytesIO()
+    canvas.convert("RGB").save(output, "PNG", optimize=True)
+    output.seek(0)
+    return output
+
+
 async def send_welcome_message(
     bot: discord.Client,
     member: discord.Member,
@@ -381,7 +439,9 @@ async def send_welcome_message(
         bot.database,
         member.guild.id,
     )
-    if style == WELCOME_STYLE_SUKRU:
+    if style == WELCOME_STYLE_MADANINE:
+        image = await build_madanine_welcome_card(member, member_count=member_count, language=language)
+    elif style == WELCOME_STYLE_SUKRU:
         image = await build_sukru_welcome_card(
             member,
             guild_name=member.guild.name,

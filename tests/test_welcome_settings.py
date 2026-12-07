@@ -5,10 +5,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import discord
+from PIL import Image
 from sqlalchemy import create_engine, text
 
 from bot.database.session import DatabaseSessionManager
-from bot.modules.welcome.service import render_welcome_message, send_welcome_message
+from bot.modules.welcome.service import WELCOME_STYLE_MADANINE, render_welcome_message, send_welcome_message
 from bot.services.guild_config_service import GuildConfigService
 from bot.web.app import delete_welcome_settings, save_welcome_settings
 
@@ -91,6 +92,30 @@ class WelcomeSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["content"], "Hi <@42>, willkommen auf Nordlicht! @everyone")
         self.assertEqual(call["allowed_mentions"].to_dict(), {"parse": [], "users": [42]})
         self.assertLessEqual(len(render_welcome_message("{server}" * 100, "", "🦊" * 80).encode("utf-16-le")), 4000)
+
+    async def test_madanine_card_is_a_premium_style_and_sends_a_png(self):
+        payload = {"welcome_channel_id": "22", "welcome_style": WELCOME_STYLE_MADANINE}
+        denied = await save_welcome_settings(self.request(payload))
+        self.assertEqual(denied.status, 403)
+        self.bot.premium.has_feature = lambda *_: True
+        saved = await save_welcome_settings(self.request(payload))
+        self.assertEqual(json.loads(saved.body)["welcome"]["welcome_style"], WELCOME_STYLE_MADANINE)
+
+        avatar = BytesIO()
+        Image.new("RGB", (256, 256), "#206140").save(avatar, "PNG")
+        asset = Mock()
+        asset.replace.return_value.read = AsyncMock(return_value=avatar.getvalue())
+        member = SimpleNamespace(
+            id=42, mention="<@42>", display_name="Langer Discord-Name " * 4,
+            guild=SimpleNamespace(name="Madanine | Community", member_count=326, id=122), display_avatar=asset,
+        )
+        channel = SimpleNamespace(send=AsyncMock())
+        await send_welcome_message(self.bot, member, channel=channel, style=WELCOME_STYLE_MADANINE)
+        file = channel.send.await_args.kwargs["file"]
+        with Image.open(BytesIO(file.fp.read())) as preview:
+            self.assertEqual(preview.size, (1200, 540))
+            self.assertEqual(preview.format, "PNG")
+            self.assertEqual(preview.getpixel((605, 400)), (32, 97, 64))
 
     def test_existing_database_gains_nullable_column(self):
         engine = create_engine("sqlite:///:memory:")
