@@ -6,7 +6,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.database.models.founder import FounderApplication
+from bot.database.models.founder import FeaturedCommunity, FounderApplication
 
 
 class FounderRepository:
@@ -49,6 +49,9 @@ class FounderRepository:
             FounderApplication.status == "accepted", FounderApplication.founder_enabled.is_(True),
         )
         return int(await self.session.scalar(statement) or 0)
+
+    async def list_featured_communities(self) -> tuple[int, ...]:
+        return tuple(await self.session.scalars(select(FeaturedCommunity.guild_id).order_by(FeaturedCommunity.guild_id)))
 
     async def add_featured_founder(self, *, guild_id: int, name: str, icon: str | None, owner_id: int) -> FounderApplication:
         entry = FounderApplication(

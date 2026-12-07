@@ -43,6 +43,44 @@ class FounderApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.owner_headers = {"X-Rysio-Panel-Token": create_session(self.app, {"user": {"id": "99"}, "guilds": []})}
         self.member_headers = {"X-Rysio-Panel-Token": create_session(self.app, self.payload)}
 
+    async def test_owner_lists_installed_communities_then_grants_founder_separately(self):
+        guilds = [
+            SimpleNamespace(id=101, name="Sükrü", icon=None, member_count=443, unavailable=False),
+            SimpleNamespace(id=102, name="Madanine | Community", icon=None, member_count=326, unavailable=False),
+        ]
+        bot = self.app["bot"]
+        bot.guilds = guilds
+        bot.get_guild = {guild.id: guild for guild in guilds}.get
+        bot.settings.founder_applications_enabled = False
+
+        candidates = await self.client.get("/api/admin/founders", headers=self.owner_headers)
+        self.assertEqual(
+            [guild["guild_name"] for guild in (await candidates.json())["available_communities"]],
+            ["Madanine | Community", "Sükrü"],
+        )
+        denied = await self.client.put("/api/admin/communities/101", headers=self.member_headers)
+        self.assertEqual(denied.status, 403)
+        absent = await self.client.put("/api/admin/communities/999", headers=self.owner_headers)
+        self.assertEqual(absent.status, 404)
+        for guild_id in (101, 102, 101):
+            listed = await self.client.put(f"/api/admin/communities/{guild_id}", headers=self.owner_headers)
+            self.assertEqual(listed.status, 200)
+
+        public = await self.client.get("/api/communities")
+        self.assertEqual(
+            {item["guild_id"]: item["founder"] for item in (await public.json())["items"]},
+            {"101": False, "102": False},
+        )
+        private = await self.client.get("/api/admin/founders", headers=self.owner_headers)
+        self.assertEqual((await private.json())["available_communities"], [])
+        badge = await self.client.put("/api/admin/founders/101/badge", json={"founder": True}, headers=self.owner_headers)
+        self.assertEqual(badge.status, 200)
+        public = await self.client.get("/api/communities")
+        self.assertEqual(
+            {item["guild_id"]: item["founder"] for item in (await public.json())["items"]},
+            {"101": True, "102": False},
+        )
+
     async def login(self):
         response = await self.client.get("/api/founders/login", allow_redirects=False)
         self.assertEqual(response.status, 302)

@@ -50,6 +50,7 @@ from bot.web.founders import (
     APPLY_PATH,
     LOGIN_PATH,
     admin_founders,
+    admin_list_community,
     admin_review_founder,
     admin_set_founder_badge,
     founder_callback,
@@ -3413,6 +3414,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/communities", public_communities)
     app.router.add_get("/api/panel/session", get_panel_session)
     app.router.add_get("/api/admin/founders", admin_founders)
+    app.router.add_put("/api/admin/communities/{guild_id:\\d+}", admin_list_community)
     app.router.add_patch("/api/admin/founders/{guild_id:\\d+}", admin_review_founder)
     app.router.add_put("/api/admin/founders/{guild_id:\\d+}/badge", admin_set_founder_badge)
     app.router.add_get("/api/admin/guilds", get_admin_guilds)

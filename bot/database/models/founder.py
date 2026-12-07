@@ -8,6 +8,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 from bot.database.base import Base
 
 
+class FeaturedCommunity(Base):
+    __tablename__ = "featured_communities"
+
+    guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+
+
 class FounderApplication(Base):
     __tablename__ = "founder_applications"
     __table_args__ = (
