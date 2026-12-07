@@ -2501,13 +2501,23 @@ async def get_panel_session(request: web.Request) -> web.Response:
     session = get_session(request.app, session_token)
     if session is None:
         return web.json_response({"error": "invalid_or_expired_session"}, status=401)
+
+    bot = request.app["bot"]
+    bot_ready = bool(bot and bot.is_ready())
+    installed = {str(guild.id) for guild in bot.guilds} if bot_ready else set()
+    guilds = [
+        {**guild, "bot_in_guild": str(guild["id"]) in installed}
+        for guild in session["guilds"]
+    ]
     return web.json_response(
         {
             "user": session["user"],
-            "guilds": session["guilds"],
+            "guilds": guilds,
+            "bot_ready": bot_ready,
             "expires_at": session["expires_at"],
             "is_owner": has_owner_access(int(session["user"]["id"])),
-        }
+        },
+        headers={"Cache-Control": "no-store"},
     )
 
 
