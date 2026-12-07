@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from bot.database.models.founder import FounderApplication
 from bot.database.models.premium import PremiumSubscription
+
+
+@dataclass(frozen=True)
+class PremiumEntitlement:
+    plan: str
+    expires_at: datetime | None
 
 
 class PremiumRepository:
@@ -41,10 +49,16 @@ class PremiumRepository:
         return subscription
 
     async def get_active_plan(self, guild_id: int) -> str:
+        return (await self.get_entitlement(guild_id)).plan
+
+    async def get_entitlement(self, guild_id: int) -> PremiumEntitlement:
+        founder = await self.session.get(FounderApplication, guild_id)
+        if founder is not None and founder.status == "accepted" and founder.founder_enabled:
+            return PremiumEntitlement("premium", None)
         subscription = await self.get_active_subscription(guild_id)
-        if subscription is None:
-            return "free"
-        return subscription.plan
+        if subscription is not None:
+            return PremiumEntitlement(subscription.plan, subscription.expires_at)
+        return PremiumEntitlement("free", None)
 
     async def list_history(self, guild_id: int, *, limit: int = 25) -> list[PremiumSubscription]:
         query = (

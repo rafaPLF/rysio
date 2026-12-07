@@ -39,6 +39,10 @@ class DatabaseSessionManager:
     def _run_bootstrap_migrations(connection) -> None:
         inspector = inspect(connection)
         tables = set(inspector.get_table_names())
+        if "founder_applications" in tables:
+            founder_columns = {column["name"] for column in inspector.get_columns("founder_applications")}
+            if "founder_enabled" not in founder_columns:
+                connection.execute(text("ALTER TABLE founder_applications ADD COLUMN founder_enabled BOOLEAN NOT NULL DEFAULT TRUE"))
         if "verification_settings" not in tables:
             return
 

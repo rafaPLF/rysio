@@ -43,6 +43,7 @@ from bot.web.founders import (
     LOGIN_PATH,
     admin_founders,
     admin_review_founder,
+    admin_set_founder_badge,
     founder_callback,
     founder_login,
     founder_selection,
@@ -2448,8 +2449,7 @@ async def get_admin_guilds(request: web.Request) -> web.Response:
         for guild in sorted(bot.guilds, key=lambda entry: entry.name.lower()):
             owner_member = guild.get_member(guild.owner_id)
             owner_name = owner_member.display_name if owner_member is not None else f"User {guild.owner_id}"
-            premium_subscription = await premium_repo.get_active_subscription(guild.id)
-            plan = premium_subscription.plan if premium_subscription is not None else "free"
+            premium = await premium_repo.get_entitlement(guild.id)
             settings = await guild_repo.get_settings(guild.id)
             guild_record = await guild_repo.get_guild(guild.id)
             notifications = await notification_repo.list_for_guild(guild.id)
@@ -2464,9 +2464,9 @@ async def get_admin_guilds(request: web.Request) -> web.Response:
                 _serialize_admin_guild(
                     guild,
                     owner_name=owner_name,
-                    plan=plan,
+                    plan=premium.plan,
                     owner_bypass_enabled=has_owner_bypass(bot, user_id),
-                    premium_expires_at=premium_subscription.expires_at if premium_subscription else None,
+                    premium_expires_at=premium.expires_at,
                     settings=settings,
                     notification_count=len(notifications),
                     panel_count=panel_count,
@@ -2528,16 +2528,15 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
         notification_repo = NotificationSubscriptionRepository(session)
         ticket_repo = TicketRepository(session)
         audit_log_repo = AuditLogRepository(session)
-        previous_subscription = await premium_repo.get_active_subscription(guild.id)
-        previous_plan = previous_subscription.plan if previous_subscription is not None else "free"
+        previous_plan = await premium_repo.get_active_plan(guild.id)
         await premium_repo.set_plan(
             guild.id,
             plan,
             active=(plan != "free"),
             expires_at=expires_at,
         )
-        premium_subscription = await premium_repo.get_active_subscription(guild.id)
-        current_plan = premium_subscription.plan if premium_subscription is not None else "free"
+        premium = await premium_repo.get_entitlement(guild.id)
+        current_plan = premium.plan
         settings = await guild_repo.get_settings(guild.id)
         guild_record = await guild_repo.get_guild(guild.id)
         notifications = await notification_repo.list_for_guild(guild.id)
@@ -2556,7 +2555,7 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
             details={
                 "previous_plan": previous_plan,
                 "plan": current_plan,
-                "expires_at": premium_subscription.expires_at.isoformat() if premium_subscription and premium_subscription.expires_at else None,
+                "expires_at": premium.expires_at.isoformat() if premium.expires_at else None,
             },
         )
 
@@ -2570,7 +2569,7 @@ async def update_admin_guild_premium(request: web.Request) -> web.Response:
                 owner_name=owner_name,
                 plan=current_plan,
                 owner_bypass_enabled=has_owner_bypass(bot, _session_user_id(request) or 0),
-                premium_expires_at=premium_subscription.expires_at if premium_subscription else None,
+            premium_expires_at=premium.expires_at,
                 settings=settings,
                 notification_count=len(notifications),
                 panel_count=panel_count,
@@ -3106,6 +3105,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app["panel_sessions"] = {}
     app["founder_oauth_states"] = {}
     app["founder_sessions"] = {}
+    app["founder_review_lock"] = asyncio.Lock()
     app["notification_service"] = NotificationService()
     app["stats_service"] = StatsService()
     app["oauth_settings"] = create_oauth_settings(
@@ -3126,6 +3126,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/panel/session", get_panel_session)
     app.router.add_get("/api/admin/founders", admin_founders)
     app.router.add_patch("/api/admin/founders/{guild_id:\\d+}", admin_review_founder)
+    app.router.add_put("/api/admin/founders/{guild_id:\\d+}/badge", admin_set_founder_badge)
     app.router.add_get("/api/admin/guilds", get_admin_guilds)
     app.router.add_get("/api/admin/maintenance", get_admin_maintenance)
     app.router.add_put("/api/admin/maintenance", update_admin_maintenance)

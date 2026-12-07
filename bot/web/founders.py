@@ -30,7 +30,7 @@ STATE_COOKIE = "rysio_founder_state"
 SESSION_COOKIE = "rysio_founder_session"
 SESSION_TTL = 600
 FEATURED_COMMUNITY_GUILDS = (729297404406530089,)
-STATUS_LABELS = {"pending": "Pending", "accepted": "Aufgenommen", "declined": "Abgelehnt"}
+FOUNDER_LIMIT = 50
 
 
 def _page(title: str, content: str, *, status: int = 200) -> web.Response:
@@ -166,8 +166,8 @@ async def founder_selection(request: web.Request) -> web.Response:
   <input type="hidden" name="csrf" value="{escape(session["csrf"])}">
   <label for="guild-id">Discord-Server</label>
   <select id="guild-id" name="guild_id" required><option value="" selected disabled>Server auswählen</option>{options}</select>
-  <p>Mit dem Absenden gibst du Servername, Icon, Gründungsdatum und verfügbare Mitgliederzahl für die öffentliche Communities-Liste frei.
-  Dort erscheint dein Server bis zur Prüfung als Pending.</p>
+  <p>Mit dem Absenden gibst du Servername, Icon, Gründungsdatum und verfügbare Mitgliederzahl für beide öffentlichen Listen frei.
+  Auf beiden Seiten erscheint dein Server bis zur Prüfung als Pending.</p>
   <button class="action" type="submit">Anfrage senden</button>
 </form>""")
 
@@ -194,10 +194,11 @@ async def founder_submit(request: web.Request) -> web.Response:
             guild_id=int(guild_id), guild_name=str(guild["name"])[:100],
             guild_icon=icon, applicant_id=session["applicant_id"],
         )
-    return _page(
-        "Founder-Anfrage",
-        f'<p><strong>{escape(entry.guild_name)}</strong> · {STATUS_LABELS[entry.status]}</p>'
-        f'<p><a class="action" href="{PUBLIC_SITE}/communities.html">Communities ansehen</a></p>',
+    if entry.status == "declined":
+        return _page("Bewerbung bereits entschieden", "<p>Die Bewerbung für diesen Server wurde abgelehnt.</p>")
+    raise web.HTTPSeeOther(
+        f"{PUBLIC_SITE}/founders.html?anfrage={entry.guild_id}#bewerbungen",
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 
 
@@ -207,35 +208,51 @@ def _public_entry(entry: FounderApplication) -> dict[str, Any]:
         "guild_name": entry.guild_name,
         "guild_icon": entry.guild_icon,
         "status": entry.status,
+        "founder": entry.status == "accepted" and entry.founder_enabled,
     }
+
+
+def _community_entries(bot, applications: list[FounderApplication]) -> list[dict[str, Any]]:
+    entries = {}
+    if bot is not None:
+        for guild_id in FEATURED_COMMUNITY_GUILDS:
+            guild = bot.get_guild(guild_id)
+            if guild is not None:
+                entries[guild_id] = {
+                    "guild_id": str(guild_id),
+                    "guild_name": guild.name,
+                    "guild_icon": guild.icon.key if guild.icon else None,
+                    "status": "featured",
+                    "founder": False,
+                }
+    for entry in applications:
+        if entry.status in ("pending", "accepted"):
+            entries[entry.guild_id] = _public_entry(entry)
+    return list(entries.values())
 
 
 async def public_communities(request: web.Request) -> web.Response:
     bot = request.app["bot"]
     invites = getattr(bot.settings, "community_invites", {}) if bot is not None else {}
-    featured = {}
-    if bot is not None:
-        for guild_id in FEATURED_COMMUNITY_GUILDS:
-            guild = bot.get_guild(guild_id)
-            if guild is not None:
-                featured[guild_id] = {
-                    "guild_id": str(guild_id),
-                    "guild_name": guild.name,
-                    "guild_icon": guild.icon.key if guild.icon else None,
-                    "status": "featured",
-                }
     async with request.app["database"].session() as db:
         applications = await FounderRepository(db).list_applications(public=True)
-    items = [*featured.values(), *(_public_entry(entry) for entry in applications if entry.guild_id not in featured)]
+    items = _community_entries(bot, applications)
     for item in items:
         guild_id = int(item["guild_id"])
         guild = bot.get_guild(guild_id) if bot is not None else None
+        if guild is not None:
+            item["guild_name"] = guild.name
+            item["guild_icon"] = guild.icon.key if guild.icon else None
+        item["bot_in_guild"] = guild is not None
         item["member_count"] = getattr(guild, "member_count", None)
         item["guild_created_at"] = snowflake_time(guild_id).date().isoformat()
         item["invite_url"] = invites.get(guild_id)
-    return web.json_response(
-        {"items": items}, headers={"Cache-Control": "no-store"},
-    )
+    settings = request.app["oauth_settings"]
+    return web.json_response({
+        "items": items,
+        "applications_open": _applications_open(request) and settings.enabled,
+        "discord_client_id": settings.client_id,
+    }, headers={"Cache-Control": "no-store"})
 
 
 def _owner_id(request: web.Request) -> int | None:
@@ -260,7 +277,11 @@ async def admin_founders(request: web.Request) -> web.Response:
         return web.json_response({"error": "owner_required"}, status=403)
     async with request.app["database"].session() as db:
         applications = await FounderRepository(db).list_applications()
-    return web.json_response({"items": [_admin_entry(entry) for entry in applications]})
+    return web.json_response({
+        "items": [_admin_entry(entry) for entry in applications],
+        "communities": _community_entries(request.app["bot"], applications),
+        "limit": FOUNDER_LIMIT,
+    }, headers={"Cache-Control": "no-store"})
 
 
 async def admin_review_founder(request: web.Request) -> web.Response:
@@ -278,13 +299,56 @@ async def admin_review_founder(request: web.Request) -> web.Response:
     guild_id = int(request.match_info["guild_id"])
     if not 0 < guild_id < 2**63:
         return web.json_response({"error": "founder_not_found"}, status=404)
-    async with request.app["database"].session() as db:
-        entry = await FounderRepository(db).review(guild_id, decision=decision, owner_id=owner_id)
+    async with request.app["founder_review_lock"], request.app["database"].session() as db:
+        repo = FounderRepository(db)
+        await repo.lock_reviews()
+        entry = await db.get(FounderApplication, guild_id)
         if entry is None:
-            existing = await db.get(FounderApplication, guild_id)
-            if existing is None:
-                return web.json_response({"error": "founder_not_found"}, status=404)
-            if existing.status != decision:
+            return web.json_response({"error": "founder_not_found"}, status=404)
+        if entry.status != "pending":
+            if entry.status != decision:
                 return web.json_response({"error": "founder_already_reviewed"}, status=409)
-            entry = existing
+        else:
+            if decision == "accepted" and await repo.count_founders() >= FOUNDER_LIMIT:
+                return web.json_response({"error": "founder_limit_reached"}, status=409)
+            entry = await repo.review(guild_id, decision=decision, owner_id=owner_id)
     return web.json_response({"item": _admin_entry(entry)})
+
+
+async def admin_set_founder_badge(request: web.Request) -> web.Response:
+    owner_id = _owner_id(request)
+    if owner_id is None:
+        return web.json_response({"error": "owner_required"}, status=403)
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return web.json_response({"error": "invalid_json"}, status=400)
+    enabled = payload.get("founder") if isinstance(payload, dict) else None
+    if not isinstance(enabled, bool):
+        return web.json_response({"error": "invalid_founder_value"}, status=400)
+    guild_id = int(request.match_info["guild_id"])
+    if not 0 < guild_id < 2**63:
+        return web.json_response({"error": "community_not_found"}, status=404)
+
+    bot = request.app["bot"]
+    featured = bot.get_guild(guild_id) if bot is not None and guild_id in FEATURED_COMMUNITY_GUILDS else None
+    async with request.app["founder_review_lock"], request.app["database"].session() as db:
+        repo = FounderRepository(db)
+        await repo.lock_reviews()
+        entry = await db.get(FounderApplication, guild_id)
+        if entry is not None and entry.status == "pending":
+            return web.json_response({"error": "founder_review_required"}, status=409)
+        if featured is None and (entry is None or entry.status != "accepted"):
+            return web.json_response({"error": "community_not_found"}, status=404)
+        is_founder = entry is not None and entry.status == "accepted" and entry.founder_enabled
+        if enabled and not is_founder and await repo.count_founders() >= FOUNDER_LIMIT:
+            return web.json_response({"error": "founder_limit_reached"}, status=409)
+        if entry is None and enabled:
+            await repo.add_featured_founder(
+                guild_id=guild_id, name=featured.name, icon=featured.icon.key if featured.icon else None, owner_id=owner_id,
+            )
+        elif entry is not None:
+            if entry.status != "accepted" and enabled:
+                entry.status = "accepted"
+            entry.founder_enabled = enabled
+    return web.json_response({"founder": enabled})

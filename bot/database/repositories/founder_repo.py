@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +39,25 @@ class FounderRepository:
             statement = statement.where(FounderApplication.status.in_(("pending", "accepted")))
         statement = statement.order_by(FounderApplication.created_at, FounderApplication.guild_id)
         return list((await self.session.scalars(statement)).all())
+
+    async def lock_reviews(self) -> None:
+        if self.session.get_bind().dialect.name == "postgresql":
+            await self.session.execute(text("LOCK TABLE founder_applications IN SHARE ROW EXCLUSIVE MODE"))
+
+    async def count_founders(self) -> int:
+        statement = select(func.count()).select_from(FounderApplication).where(
+            FounderApplication.status == "accepted", FounderApplication.founder_enabled.is_(True),
+        )
+        return int(await self.session.scalar(statement) or 0)
+
+    async def add_featured_founder(self, *, guild_id: int, name: str, icon: str | None, owner_id: int) -> FounderApplication:
+        entry = FounderApplication(
+            guild_id=guild_id, guild_name=name, guild_icon=icon, applicant_id=owner_id,
+            status="accepted", reviewed_at=datetime.now(timezone.utc), reviewed_by=owner_id,
+        )
+        self.session.add(entry)
+        await self.session.flush()
+        return entry
 
     async def review(self, guild_id: int, *, decision: str, owner_id: int) -> FounderApplication | None:
         statement = (
