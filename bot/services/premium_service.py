@@ -22,6 +22,7 @@ class PremiumService:
             "lfg.priority",
             "branding.guild_identity",
             "welcome.custom_cards",
+            "translation.messages",
         }
 
         if feature_key in free_features:

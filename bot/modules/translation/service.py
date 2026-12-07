@@ -6,6 +6,7 @@ from typing import Protocol
 import aiohttp
 
 FEATURE_KEY = "translation"
+PREMIUM_FEATURE = "translation.messages"
 MAX_INPUT_LENGTH = 1500
 MISSING_API_KEY_MESSAGE = "The bot has no DeepL API key configured. Ask the bot owner to check DEEPL_API_KEY."
 

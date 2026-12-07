@@ -34,6 +34,7 @@ from bot.modules.stats.service import StatsService
 from bot.modules.notifications.service import NotificationService
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
 from bot.modules.translation.service import FEATURE_KEY as TRANSLATION_FEATURE_KEY
+from bot.modules.translation.service import PREMIUM_FEATURE as TRANSLATION_PREMIUM_FEATURE
 from bot.modules.verification.views import VerificationView
 from bot.modules.welcome.service import WELCOME_STYLE_SUKRU, send_welcome_message
 from bot.services.guild_statistics import STATISTICS_RANGES, read_statistics
@@ -1262,10 +1263,18 @@ async def guild_translation_settings(request: web.Request) -> web.Response:
         requested = data.get("enabled") if isinstance(data, dict) else None
         if not isinstance(requested, bool):
             return web.json_response({"error": "enabled_must_be_boolean"}, status=400)
-        if requested and not available:
-            return web.json_response({"error": "translation_unavailable"}, status=503)
 
     async with request.app["database"].session() as session:
+        plan = await PremiumRepository(session).get_active_plan(guild.id)
+        premium_enabled = bot.premium.has_feature(plan, TRANSLATION_PREMIUM_FEATURE)
+        status = {"enabled": False, "available": available, "premium_enabled": premium_enabled}
+        headers = {"Cache-Control": "no-store"}
+        if not premium_enabled:
+            if requested is None:
+                return web.json_response(status, headers=headers)
+            return web.json_response({**status, "error": "premium_required"}, status=403, headers=headers)
+        if requested and not available:
+            return web.json_response({"error": "translation_unavailable"}, status=503)
         repo = AdminRepository(session)
         if requested is None:
             enabled = await repo.is_feature_enabled(guild.id, TRANSLATION_FEATURE_KEY, default=False)
@@ -1275,7 +1284,7 @@ async def guild_translation_settings(request: web.Request) -> web.Response:
                 guild.id, TRANSLATION_FEATURE_KEY, enabled=requested, actor_user_id=_session_user_id(request) or 0,
             )
             enabled = requested
-    return web.json_response({"enabled": enabled, "available": available}, headers={"Cache-Control": "no-store"})
+    return web.json_response({**status, "enabled": enabled}, headers=headers)
 
 
 async def get_guild_join_to_create(request: web.Request) -> web.Response:

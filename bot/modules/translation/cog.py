@@ -7,11 +7,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.repositories.admin_repo import AdminRepository
+from bot.database.repositories.premium_repo import PremiumRepository
 from bot.modules.translation.service import (
     FEATURE_KEY,
     LANGUAGES,
     MAX_INPUT_LENGTH,
     MISSING_API_KEY_MESSAGE,
+    PREMIUM_FEATURE,
     DeepLProvider,
     Translation,
     TranslationError,
@@ -85,6 +87,9 @@ class TranslationCog(commands.Cog):
         if self.bot.maintenance_active or self.bot.is_guild_blocked(guild_id):
             raise TranslationError("Translation is unavailable on this server right now.")
         async with self.bot.database.session() as session:
+            plan = await PremiumRepository(session).get_active_plan(guild_id)
+            if not self.bot.premium.has_feature(plan, PREMIUM_FEATURE):
+                raise TranslationError("Translation is available on Rysio Premium servers.")
             enabled = await AdminRepository(session).is_feature_enabled(guild_id, FEATURE_KEY, default=False)
         if not enabled:
             raise TranslationError("Ask a server admin to enable Translation in the Rysio Console.")
