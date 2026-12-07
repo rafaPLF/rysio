@@ -35,7 +35,7 @@ class PatchSourceTests(unittest.TestCase):
     def test_steam_accepts_patch_tags_and_dota_versioned_gameplay_updates(self):
         def entry(source_id, title, *, tags=None, feed="steam_community_announcements"):
             return {"gid": source_id, "title": title, "feedname": feed, "tags": tags, "date": 1795612000,
-                    "contents": "[h2]Gameplay[/h2][list][*]Fixed a bug.[/list]"}
+                    "contents": "[h2]Gameplay[/h2][list][*]Fixed a collision near the spawn area.[/list]"}
 
         payload = {"appnews": {"newsitems": [
             entry("1", "Counter-Strike 2 Update", tags=["patchnotes"]),
@@ -45,7 +45,7 @@ class PatchSourceTests(unittest.TestCase):
         ]}}
         cs2 = parse_steam(payload, GAMES["cs2"])
         self.assertEqual([item.source_id for item in cs2], ["1"])
-        self.assertEqual(cs2[0].summary, "Gameplay Fixed a bug.")
+        self.assertEqual(cs2[0].summary, "Fixed a collision near the spawn area.")
         dota2 = parse_steam(payload, GAMES["dota2"])
         self.assertEqual([item.source_id for item in dota2], ["1", "2"])
         self.assertEqual(dota2[1].url, "https://store.steampowered.com/news/externalpost/steam_community_announcements/2")
@@ -66,6 +66,25 @@ class PatchSourceTests(unittest.TestCase):
             "Waffen · Die Feuerrate der Testwaffe wurde erhöht.",
             "Karten · Abdeckungen am Eingang zum Testbereich wurden verschoben.",
         ])
+
+    def test_tldr_keeps_complete_changes_instead_of_truncating_long_entries(self):
+        long_detail = " und ".join(["dieser zusätzliche Abschnitt verlängert den Eintrag"] * 8)
+        body = f"""<h2>Karten</h2><p><strong>Testkarte</strong></p><ul><li>{long_detail}.</li>
+        <li>Die Abdeckung am Eingang wurde versetzt. {long_detail.capitalize()}.</li></ul>
+        <h2>Waffen</h2><ul><li>Feuerrate der Testwaffe 6,5 Schuss pro Sekunde ⇒ 7 Schuss pro Sekunde.</li></ul>"""
+        notes = riot_details(body).splitlines()
+        self.assertEqual(notes, [
+            "Testkarte · Die Abdeckung am Eingang wurde versetzt.",
+            "Waffen · Feuerrate der Testwaffe 6,5 Schuss pro Sekunde → 7 Schuss pro Sekunde.",
+        ])
+
+    def test_steam_tldr_removes_list_markup_and_keeps_abbreviations_intact(self):
+        payload = {"appnews": {"newsitems": [{
+            "gid": "1", "title": "Update", "date": 1795612000, "feedname": "steam_community_announcements",
+            "tags": ["patchnotes"], "contents": "[p]Map name[/p][list][*]Fixed queued actions (e.g. Ability orders) sometimes being delayed.[/*][/list]",
+        }]}}
+        [release] = parse_steam(payload, GAMES["cs2"])
+        self.assertEqual(release.summary, "Map name · Fixed queued actions (e.g. Ability orders) sometimes being delayed.")
 
 
 class GamePatchIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -135,7 +154,8 @@ class GamePatchIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await test.json())["message_url"], "https://discord.com/channels/101/103/100")
         await_message = self.channels[101][103].send.await_args.kwargs
         self.assertEqual(await_message["embed"].footer.text, "Rysio · Testpost")
-        self.assertEqual(await_message["embed"].title, self.latest.title)
+        self.assertEqual(await_message["embed"].title, "Patchnotes 42.1")
+        self.assertIn("**TL;DR**", await_message["embed"].description)
         self.assertIn(self.latest.summary, await_message["embed"].description)
         self.assertFalse(await_message["allowed_mentions"].everyone)
         removed = await self.client.put(self.endpoint, headers=self.owner, json={"default_channel_id": "", "games": {}})

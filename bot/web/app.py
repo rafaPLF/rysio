@@ -34,7 +34,7 @@ from bot.database.session import DatabaseSessionManager
 from bot.modules.stats.service import StatsService
 from bot.modules.notifications.service import NotificationService
 from bot.modules.game_patches.service import SOURCE_ERRORS, LatestPatchPreview, configured_games, patch_channel, send_test_post
-from bot.modules.game_patches.sources import GAMES as PATCH_GAMES
+from bot.modules.game_patches.sources import GAMES as PATCH_GAMES, visible_patch_notes
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
 from bot.modules.translation.service import FEATURE_KEY as TRANSLATION_FEATURE_KEY
 from bot.modules.translation.service import PREMIUM_FEATURE as TRANSLATION_PREMIUM_FEATURE
@@ -1376,7 +1376,7 @@ async def guild_game_patch_preview(request: web.Request) -> web.Response:
     except SOURCE_ERRORS:
         return web.json_response({"error": "patch_preview_unavailable"}, status=503)
     return web.json_response({
-        "title": patch.title, "notes": patch.summary.splitlines(), "url": patch.url,
+        "title": patch.title, "notes": visible_patch_notes(patch.summary), "url": patch.url,
         "published_at": patch.published_at.isoformat(),
     })
 

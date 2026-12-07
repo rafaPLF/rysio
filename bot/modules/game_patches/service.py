@@ -11,7 +11,7 @@ import discord
 from sqlalchemy import delete, select
 
 from bot.database.models.game_patch import GamePatchDelivery, GamePatchRelease, GamePatchSettings
-from bot.modules.game_patches.sources import GAMES, Patch, enrich_patch, fetch_patches
+from bot.modules.game_patches.sources import GAMES, Patch, enrich_patch, fetch_patches, visible_patch_notes
 
 logger = logging.getLogger(__name__)
 RETENTION = timedelta(days=14)
@@ -68,18 +68,26 @@ def patch_message(game_key: str, patch: Patch | GamePatchRelease, *, test: bool 
     timestamp = patch.published_at
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
-    notes = patch.summary.splitlines()
-    description = "\n".join(f"• {discord.utils.escape_markdown(line)}" for line in notes)
+    points = []
+    for note in visible_patch_notes(patch.summary):
+        label, separator, body = note.partition(" · ")
+        if separator:
+            points.append(f"• **{discord.utils.escape_markdown(label)}** · {discord.utils.escape_markdown(body)}")
+        else:
+            points.append(f"• {discord.utils.escape_markdown(note)}")
+    title = patch.title
+    if title.casefold().startswith(game.name.casefold() + " "):
+        title = title[len(game.name):].lstrip(" –—-")
     embed = discord.Embed(
-        title=discord.utils.escape_markdown(patch.title)[:256],
-        description=("**Änderungen im Überblick**\n" + description) if description else None,
+        title=discord.utils.escape_markdown(title)[:256],
+        description=("**TL;DR**\n\n" + "\n".join(points)) if points else None,
         colour=game.color, timestamp=timestamp,
     )
     embed.set_author(name=game.name)
     if test:
         embed.set_footer(text="Rysio · Testpost")
     ui = discord.ui.View(timeout=None)
-    ui.add_item(discord.ui.Button(label="Patchnotizen öffnen", style=discord.ButtonStyle.link, url=patch.url))
+    ui.add_item(discord.ui.Button(label="Vollständige Patchnotizen", style=discord.ButtonStyle.link, url=patch.url))
     return {"embed": embed, "view": ui, "allowed_mentions": discord.AllowedMentions.none()}
 
 
