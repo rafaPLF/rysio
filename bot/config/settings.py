@@ -24,6 +24,7 @@ class Settings:
     twitch_client_secret: str = ""
     kick_client_id: str = ""
     kick_client_secret: str = ""
+    deepl_api_key: str = field(default="", repr=False)
     bot_prefix: str = "!"
     default_language: str = "de"
     log_level: str = "INFO"
@@ -88,6 +89,7 @@ def get_settings() -> Settings:
         twitch_client_secret=os.getenv("TWITCH_CLIENT_SECRET", "").strip(),
         kick_client_id=os.getenv("KICK_CLIENT_ID", "").strip(),
         kick_client_secret=os.getenv("KICK_CLIENT_SECRET", "").strip(),
+        deepl_api_key=os.getenv("DEEPL_API_KEY", "").strip(),
         bot_prefix=os.getenv("BOT_PREFIX", "!").strip() or "!",
         default_language=os.getenv("DEFAULT_LANGUAGE", "de").strip() or "de",
         log_level=os.getenv("LOG_LEVEL", "INFO").strip() or "INFO",

@@ -81,6 +81,10 @@ class AdminRepository:
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
+    async def is_feature_enabled(self, guild_id: int, feature_key: str, *, default: bool) -> bool:
+        entry = await self.session.get(GuildFeatureToggle, (guild_id, feature_key))
+        return entry.enabled if entry is not None else default
+
     async def set_feature_enabled(
         self,
         guild_id: int,

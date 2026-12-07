@@ -33,6 +33,7 @@ from bot.database.session import DatabaseSessionManager
 from bot.modules.stats.service import StatsService
 from bot.modules.notifications.service import NotificationService
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
+from bot.modules.translation.service import FEATURE_KEY as TRANSLATION_FEATURE_KEY
 from bot.modules.verification.views import VerificationView
 from bot.modules.welcome.service import WELCOME_STYLE_SUKRU, send_welcome_message
 from bot.services.guild_statistics import STATISTICS_RANGES, read_statistics
@@ -1241,6 +1242,40 @@ async def get_guild_welcome(request: web.Request) -> web.Response:
             "members_intent_enabled": bool(getattr(bot.settings, "enable_members_intent", False)),
         }
     )
+
+
+async def guild_translation_settings(request: web.Request) -> web.Response:
+    guild = await _get_authorized_guild(request)
+    if guild is None:
+        return _forbidden("guild_not_accessible")
+    if not await _session_can_manage_guild(request, guild):
+        return _forbidden("manage_guild_required")
+
+    bot = request.app["bot"]
+    available = bool(bot.settings.deepl_api_key)
+    requested = None
+    if request.method == "PUT":
+        try:
+            data = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return web.json_response({"error": "invalid_json"}, status=400)
+        requested = data.get("enabled") if isinstance(data, dict) else None
+        if not isinstance(requested, bool):
+            return web.json_response({"error": "enabled_must_be_boolean"}, status=400)
+        if requested and not available:
+            return web.json_response({"error": "translation_unavailable"}, status=503)
+
+    async with request.app["database"].session() as session:
+        repo = AdminRepository(session)
+        if requested is None:
+            enabled = await repo.is_feature_enabled(guild.id, TRANSLATION_FEATURE_KEY, default=False)
+        else:
+            await GuildRepository(session).ensure_guild(guild.id, bot.settings.default_language)
+            await repo.set_feature_enabled(
+                guild.id, TRANSLATION_FEATURE_KEY, enabled=requested, actor_user_id=_session_user_id(request) or 0,
+            )
+            enabled = requested
+    return web.json_response({"enabled": enabled, "available": available}, headers={"Cache-Control": "no-store"})
 
 
 async def get_guild_join_to_create(request: web.Request) -> web.Response:
@@ -3161,6 +3196,8 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get("/api/guilds/{guild_id:\\d+}/join-to-create", get_guild_join_to_create)
     app.router.add_put("/api/guilds/{guild_id:\\d+}/join-to-create", save_join_to_create_settings)
     app.router.add_delete("/api/guilds/{guild_id:\\d+}/join-to-create", delete_join_to_create_settings)
+    app.router.add_get("/api/guilds/{guild_id:\\d+}/translation", guild_translation_settings)
+    app.router.add_put("/api/guilds/{guild_id:\\d+}/translation", guild_translation_settings)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/verification", get_guild_verification)
     app.router.add_put("/api/guilds/{guild_id:\\d+}/verification", save_verification_settings)
     app.router.add_delete("/api/guilds/{guild_id:\\d+}/verification", delete_verification_settings)

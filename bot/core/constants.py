@@ -13,5 +13,6 @@ INITIAL_EXTENSIONS = (
     "bot.modules.lfg.cog",
     "bot.modules.premium.cog",
     "bot.modules.notifications.cog",
+    "bot.modules.translation.cog",
     "bot.modules.moderation.cog",
 )
