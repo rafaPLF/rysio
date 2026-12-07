@@ -15,7 +15,7 @@ WELCOME_STYLE_MADANINE = "madanine_card"
 PREMIUM_WELCOME_STYLES = frozenset({WELCOME_STYLE_SUKRU, WELCOME_STYLE_MADANINE})
 ASSET_ROOT = Path(__file__).resolve().parents[2] / "assets" / "welcome"
 RYSIO_ART_PATH = ASSET_ROOT / "rysioohnebg.png"
-SUKRU_ART_PATH = ASSET_ROOT / "sukru_logo.png"
+SUKRU_ART_PATH = ASSET_ROOT / "sukru-dragon.png"
 MADANINE_ART_PATH = ASSET_ROOT / "madanine-mascot.png"
 
 
@@ -70,18 +70,6 @@ def _trim_transparent_edges(image: Image.Image) -> Image.Image:
     if bbox is None:
         return image
     return image.crop(bbox)
-
-
-def _load_sukru_art(size: tuple[int, int]) -> Image.Image | None:
-    if not SUKRU_ART_PATH.exists():
-        return None
-    try:
-        image = Image.open(SUKRU_ART_PATH).convert("RGBA")
-        image = _trim_transparent_edges(image)
-        image.thumbnail(size, Image.Resampling.LANCZOS)
-        return image
-    except OSError:
-        return None
 
 
 async def build_welcome_card(
@@ -257,118 +245,65 @@ async def build_rysio_welcome_card(
 async def build_sukru_welcome_card(
     member: discord.Member,
     *,
-    guild_name: str,
     member_count: int,
     language: str = "de",
 ) -> BytesIO:
-    width, height = 1200, 540
-    canvas = Image.new("RGBA", (width, height), (19, 12, 7, 255))
+    with Image.open(SUKRU_ART_PATH) as background:
+        canvas = ImageOps.fit(background.convert("RGB"), (1200, 540), method=Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(canvas)
+    gold = "#ddbc75"
+    cream = "#fff4d8"
+    x = 642
 
-    background = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    bg_draw = ImageDraw.Draw(background)
-    bg_draw.ellipse((-160, -120, 520, 520), fill=(255, 174, 32, 135))
-    bg_draw.ellipse((640, -120, 1320, 520), fill=(86, 210, 55, 115))
-    bg_draw.ellipse((120, 280, 1100, 820), fill=(156, 58, 10, 165))
-    bg_draw.rounded_rectangle((70, 70, 1130, 470), radius=60, fill=(16, 10, 8, 140))
-    background = background.filter(ImageFilter.GaussianBlur(34))
-    canvas.alpha_composite(background)
+    greeting, member_label = _premium_welcome_labels(language)
+    draw.rounded_rectangle((14, 14, 1185, 525), radius=20, outline="#77764e", width=2)
+    draw.text((x, 84), "SÜKRÜ", font=_load_font(37, bold=True), fill=gold, anchor="lt")
+    draw.line((x, 145, 1128, 145), fill="#77764e", width=2)
+    draw.text((x, 181), greeting, font=_load_font(42, bold=True), fill=gold, anchor="lt")
+    _draw_premium_member_name(draw, member.display_name, x=x, y=247, max_width=486, color=cream)
+    await _draw_premium_avatar(canvas, member, x=x, y=352, border=gold)
 
-    draw.rounded_rectangle((72, 72, 1128, 468), radius=56, fill=(26, 16, 11, 236), outline=(239, 178, 78, 108), width=2)
-    draw.rounded_rectangle((112, 104, 522, 436), radius=42, fill=(14, 11, 8, 236))
-    draw.rounded_rectangle((552, 104, 1088, 436), radius=42, fill=(30, 20, 14, 228))
-    draw.rounded_rectangle((454, 82, 746, 124), radius=18, fill=(79, 62, 44, 228))
-
-    badge_font = _load_font(24, bold=True)
-    if language.lower().startswith("pl"):
-        badge_text = f"Czlonek #{member_count}"
-        headline = f"Witamy {member.display_name}"
-        subline = "jest teraz na serwerze"
-    elif language.lower().startswith("en"):
-        badge_text = f"Member #{member_count}"
-        headline = f"Welcome {member.display_name}"
-        subline = "is now on the server"
-    else:
-        badge_text = f"Mitglied #{member_count}"
-        headline = f"Willkommen {member.display_name}"
-        subline = "ist jetzt auf dem Server"
-
-    badge_bbox = draw.textbbox((0, 0), badge_text, font=badge_font)
-    badge_width = badge_bbox[2] - badge_bbox[0]
-    draw.text(((width - badge_width) / 2, 87), badge_text, font=badge_font, fill=(255, 245, 219, 255))
-
-    sukru_art = _load_sukru_art((304, 304))
-    if sukru_art is not None:
-        art_glow = Image.new("RGBA", (390, 390), (0, 0, 0, 0))
-        art_glow_draw = ImageDraw.Draw(art_glow)
-        art_glow_draw.ellipse((16, 16, 374, 374), fill=(255, 190, 42, 110))
-        art_glow_draw.ellipse((82, 82, 326, 326), fill=(70, 181, 54, 95))
-        art_glow = art_glow.filter(ImageFilter.GaussianBlur(24))
-        canvas.alpha_composite(art_glow, (92, 78))
-
-        art_card = Image.new("RGBA", (336, 336), (0, 0, 0, 0))
-        art_card_draw = ImageDraw.Draw(art_card)
-        art_card_draw.rounded_rectangle((0, 0, 335, 335), radius=34, fill=(17, 19, 14, 255))
-        halo = Image.new("RGBA", (336, 336), (0, 0, 0, 0))
-        halo_draw = ImageDraw.Draw(halo)
-        halo_draw.ellipse((34, 18, 302, 286), fill=(255, 201, 64, 130))
-        halo = halo.filter(ImageFilter.GaussianBlur(18))
-        art_card.alpha_composite(halo)
-        art_x = (336 - sukru_art.width) // 2
-        art_y = (336 - sukru_art.height) // 2
-        art_card.alpha_composite(sukru_art, (art_x, art_y))
-
-        art_frame = Image.new("RGBA", (360, 360), (0, 0, 0, 0))
-        art_frame_draw = ImageDraw.Draw(art_frame)
-        art_frame_draw.rounded_rectangle((0, 0, 359, 359), radius=40, fill=(40, 25, 16, 255))
-        art_frame_draw.rounded_rectangle((12, 12, 347, 347), radius=36, fill=(13, 10, 8, 255))
-        art_frame.alpha_composite(art_card, (12, 12))
-        canvas.alpha_composite(art_frame, (122, 90))
-    else:
-        placeholder_font = _load_font(38, bold=True)
-        draw.rounded_rectangle((148, 132, 468, 420), radius=40, fill=(39, 23, 14, 255))
-        draw.text((228, 246), "SUKRU", font=placeholder_font, fill=(255, 236, 188, 255))
-
-    avatar_bytes = await member.display_avatar.replace(size=256).read()
-    avatar = Image.open(BytesIO(avatar_bytes)).convert("RGBA").resize((124, 124))
-    avatar_mask = Image.new("L", (124, 124), 0)
-    ImageDraw.Draw(avatar_mask).ellipse((0, 0, 123, 123), fill=255)
-    avatar.putalpha(avatar_mask)
-
-    avatar_border = Image.new("RGBA", (144, 144), (0, 0, 0, 0))
-    avatar_border_draw = ImageDraw.Draw(avatar_border)
-    avatar_border_draw.ellipse((0, 0, 143, 143), fill=(255, 245, 224, 255))
-    avatar_border_draw.ellipse((10, 10, 133, 133), fill=(31, 20, 13, 255))
-    avatar_border.alpha_composite(avatar, (10, 10))
-    right_panel_center_x = (552 + 1088) // 2
-    avatar_left = right_panel_center_x - (144 // 2)
-    canvas.alpha_composite(avatar_border, (avatar_left, 144))
-
-    accent_font = _load_font(22, bold=True)
-    accent_text = "SUKRU CARD"
-    accent_bbox = draw.textbbox((0, 0), accent_text, font=accent_font)
-    accent_width = accent_bbox[2] - accent_bbox[0]
-    draw.text((590 + (430 - accent_width) / 2, 126), accent_text, font=accent_font, fill=(255, 187, 84, 255))
-
-    headline_font = _fit_text(draw, headline, max_width=430, start_size=52, bold=True)
-    headline_bbox = draw.textbbox((0, 0), headline, font=headline_font)
-    headline_width = headline_bbox[2] - headline_bbox[0]
-    draw.text((590 + (430 - headline_width) / 2, 286), headline, font=headline_font, fill=(255, 249, 241, 255))
-
-    sub_font = _load_font(25, bold=True)
-    sub_bbox = draw.textbbox((0, 0), subline, font=sub_font)
-    sub_width = sub_bbox[2] - sub_bbox[0]
-    draw.text((590 + (430 - sub_width) / 2, 346), subline, font=sub_font, fill=(245, 204, 127, 255))
-
-    guild_font = _fit_text(draw, guild_name, max_width=430, start_size=50, bold=True)
-    guild_bbox = draw.textbbox((0, 0), guild_name, font=guild_font)
-    guild_width = guild_bbox[2] - guild_bbox[0]
-    draw.text((590 + (430 - guild_width) / 2, 390), guild_name, font=guild_font, fill=(255, 255, 255, 255))
+    if member_count > 0:
+        badge = f"{member_label} #{member_count}"
+        badge_font = _load_font(27, bold=True)
+        badge_x = x + 136
+        badge_width = draw.textlength(badge, font=badge_font) + 52
+        draw.rounded_rectangle((badge_x, 375, badge_x + badge_width, 430), radius=27, fill="#233e30", outline="#77764e", width=2)
+        draw.text((badge_x + 26, 402), badge, font=badge_font, fill=cream, anchor="lm")
 
     output = BytesIO()
-    canvas.save(output, format="PNG")
+    canvas.save(output, "PNG", optimize=True)
     output.seek(0)
     return output
+
+
+def _premium_welcome_labels(language: str) -> tuple[str, str]:
+    locale = language.lower().split("-")[0]
+    return {
+        "en": ("Welcome!", "Member"),
+        "pl": ("Witaj!", "Członek"),
+    }.get(locale, ("Willkommen!", "Mitglied"))
+
+
+def _draw_premium_member_name(
+    draw: ImageDraw.ImageDraw, name: str, *, x: int, y: int, max_width: int, color: str,
+) -> None:
+    font = _fit_text(draw, name, max_width=max_width, start_size=68, bold=True)
+    if draw.textlength(name, font=font) > max_width:
+        while draw.textlength(name + "…", font=font) > max_width:
+            name = name[:-1]
+        name += "…"
+    draw.text((x, y), name, font=font, fill=color, anchor="lt")
+
+
+async def _draw_premium_avatar(canvas: Image.Image, member: discord.Member, *, x: int, y: int, border: str) -> None:
+    avatar_bytes = await member.display_avatar.replace(size=256).read()
+    with Image.open(BytesIO(avatar_bytes)) as source:
+        avatar = ImageOps.fit(source.convert("RGB"), (102, 102))
+    mask = Image.new("L", (102, 102))
+    ImageDraw.Draw(mask).ellipse((0, 0, 101, 101), fill=255)
+    ImageDraw.Draw(canvas).ellipse((x - 6, y - 6, x + 107, y + 107), fill=border)
+    canvas.paste(avatar, (x, y), mask)
 
 
 async def build_madanine_welcome_card(
@@ -387,31 +322,14 @@ async def build_madanine_welcome_card(
     mascot.thumbnail((412, 427), Image.Resampling.LANCZOS)
     canvas.alpha_composite(mascot, (267 - mascot.width // 2, 270 - mascot.height // 2))
 
-    locale = language.lower().split("-")[0]
-    greeting, member_label = {
-        "en": ("Welcome!", "Member"),
-        "pl": ("Witaj!", "Członek"),
-    }.get(locale, ("Willkommen!", "Mitglied"))
+    greeting, member_label = _premium_welcome_labels(language)
     draw.text((558, 81), "MADANINE", font=_load_font(30, bold=True), fill="#236140", anchor="lt")
     draw.text((766, 84), "COMMUNITY", font=_load_font(23, bold=True), fill="#713345", anchor="lt")
     draw.line((558, 137, 1134, 137), fill="#edcba8", width=3)
     draw.text((558, 170), greeting, font=_load_font(47, bold=True), fill="#954124", anchor="lt")
 
-    name = member.display_name
-    font = _fit_text(draw, name, max_width=572, start_size=68, bold=True)
-    if draw.textlength(name, font=font) > 572:
-        while draw.textlength(name + "…", font=font) > 572:
-            name = name[:-1]
-        name += "…"
-    draw.text((558, 238), name, font=font, fill=ink, anchor="lt")
-
-    avatar_bytes = await member.display_avatar.replace(size=256).read()
-    with Image.open(BytesIO(avatar_bytes)) as source:
-        avatar = ImageOps.fit(source.convert("RGB"), (102, 102))
-    mask = Image.new("L", (102, 102))
-    ImageDraw.Draw(mask).ellipse((0, 0, 101, 101), fill=255)
-    draw.ellipse((552, 346, 665, 459), fill="#d77235")
-    canvas.paste(avatar, (558, 352), mask)
+    _draw_premium_member_name(draw, member.display_name, x=558, y=238, max_width=572, color=ink)
+    await _draw_premium_avatar(canvas, member, x=558, y=352, border="#d77235")
 
     if member_count > 0:
         badge = f"{member_label} #{member_count}"
@@ -442,12 +360,7 @@ async def send_welcome_message(
     if style == WELCOME_STYLE_MADANINE:
         image = await build_madanine_welcome_card(member, member_count=member_count, language=language)
     elif style == WELCOME_STYLE_SUKRU:
-        image = await build_sukru_welcome_card(
-            member,
-            guild_name=member.guild.name,
-            member_count=member_count,
-            language=language,
-        )
+        image = await build_sukru_welcome_card(member, member_count=member_count, language=language)
     elif style == WELCOME_STYLE_RYSIO:
         image = await build_rysio_welcome_card(
             member,
