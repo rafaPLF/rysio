@@ -15,5 +15,6 @@ INITIAL_EXTENSIONS = (
     "bot.modules.notifications.cog",
     "bot.modules.translation.cog",
     "bot.modules.game_patches.cog",
+    "bot.modules.scheduled_messages.cog",
     "bot.modules.moderation.cog",
 )

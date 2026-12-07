@@ -16,10 +16,13 @@ from typing import Any
 
 import discord
 from aiohttp import web
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from bot.database.models.admin import AdminAnnouncement
 from bot.database.models.game_patch import GamePatchSettings
+from bot.database.models.scheduled_message import ScheduledMessage
+from bot.modules.scheduled_messages.schedule import as_utc, next_occurrence, parse_timing
+from bot.modules.scheduled_messages.service import writable_channel
 from bot.database.repositories.admin_repo import MANAGEABLE_FEATURES, AdminRepository
 from bot.database.repositories.audit_log_repo import AuditLogRepository
 from bot.database.repositories.guild_repo import GuildRepository
@@ -1295,6 +1298,95 @@ def _patch_channel_id(value: object) -> int | None:
         return None
     channel_id = int(value)
     return channel_id if 0 < channel_id < 2**63 else None
+
+
+def _scheduled_message_payload(item: ScheduledMessage) -> dict:
+    return {
+        "id": item.id, "channel_id": str(item.channel_id), "message": item.message,
+        "days": item.days, "local_time": item.local_time, "timezone": item.timezone,
+        "repeat_days": item.repeat_days, "enabled": item.enabled, "last_error": item.last_error,
+        "next_run_at": as_utc(item.next_run_at).isoformat() if item.next_run_at else None,
+        "last_sent_at": as_utc(item.last_sent_at).isoformat() if item.last_sent_at else None,
+    }
+
+
+async def guild_scheduled_messages(request: web.Request) -> web.Response:
+    guild = await _get_authorized_guild(request)
+    if guild is None:
+        return _forbidden("guild_not_accessible")
+    if not await _session_can_manage_guild(request, guild):
+        return _forbidden("manage_guild_required")
+    database = request.app["database"]
+    query = select(ScheduledMessage).where(ScheduledMessage.guild_id == guild.id)
+    if request.method == "GET":
+        async with database.session() as db:
+            items = [_scheduled_message_payload(item) for item in await db.scalars(query.order_by(ScheduledMessage.id))]
+        return web.json_response({
+            "items": items,
+            "channels": [
+                {"id": str(channel.id), "name": channel.name, "can_post": writable_channel(guild, channel.id) is not None}
+                for channel in guild.text_channels
+            ],
+        })
+
+    editing = request.method in {"PUT", "DELETE"}
+    if editing:
+        item_id = request.match_info["message_id"]
+        if len(item_id) > 10 or int(item_id) > 2**31 - 1:
+            return web.json_response({"error": "schedule_not_found"}, status=404)
+        query = query.where(ScheduledMessage.id == int(item_id)).with_for_update()
+    if request.method != "DELETE":
+        try:
+            data = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return web.json_response({"error": "invalid_json"}, status=400)
+        if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+            return web.json_response({"error": "invalid_schedule"}, status=400)
+        message = data.get("message")
+        if not isinstance(message, str) or not message.strip() or len(message) > 2000:
+            return web.json_response({"error": "invalid_message"}, status=400)
+        try:
+            if len(message.encode("utf-16-le")) > 4000:
+                raise ValueError("invalid_message")
+            timing = parse_timing(data.get("days"), data.get("local_time"), data.get("timezone"), data.get("repeat_days"))
+        except ValueError as exc:
+            error = "invalid_message" if isinstance(exc, UnicodeEncodeError) else str(exc)
+            return web.json_response({"error": error}, status=400)
+        channel_id = _patch_channel_id(data.get("channel_id"))
+        enabled = data["enabled"]
+
+    async with database.session() as db:
+        item = await db.scalar(query) if editing else None
+        if editing and item is None:
+            return web.json_response({"error": "schedule_not_found"}, status=404)
+        if request.method == "DELETE":
+            await db.delete(item)
+            return web.Response(status=204)
+        keeping_unavailable = item is not None and not enabled and item.channel_id == channel_id
+        if channel_id is None or (not keeping_unavailable and writable_channel(guild, channel_id) is None):
+            return web.json_response({"error": "channel_unavailable"}, status=400)
+        keep_next_run = item is not None and item.enabled and enabled and timing == (
+            item.days, item.local_time, item.timezone, item.repeat_days,
+        )
+        if not keep_next_run:
+            next_run = next_occurrence(*timing, datetime.now(timezone.utc)) if enabled else None
+            if enabled and next_run is None:
+                return web.json_response({"error": "no_future_date"}, status=400)
+        if item is None:
+            item = ScheduledMessage(guild_id=guild.id)
+            db.add(item)
+        if not keep_next_run:
+            item.next_run_at = next_run
+        if not keep_next_run or item.channel_id != channel_id:
+            item.last_error = None
+            item.retry_at = None
+        item.channel_id = channel_id
+        item.message = message
+        item.days, item.local_time, item.timezone, item.repeat_days = timing
+        item.enabled = enabled
+        await db.flush()
+        payload = _scheduled_message_payload(item)
+    return web.json_response(payload, status=200 if editing else 201)
 
 
 def _game_patch_settings_payload(guild: discord.Guild, settings: GamePatchSettings | None) -> dict:
@@ -3342,6 +3434,10 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_put("/api/guilds/{guild_id:\\d+}/translation", guild_translation_settings)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/patch-updates", guild_game_patch_settings)
     app.router.add_put("/api/guilds/{guild_id:\\d+}/patch-updates", guild_game_patch_settings)
+    app.router.add_get("/api/guilds/{guild_id:\\d+}/scheduled-messages", guild_scheduled_messages)
+    app.router.add_post("/api/guilds/{guild_id:\\d+}/scheduled-messages", guild_scheduled_messages)
+    app.router.add_put("/api/guilds/{guild_id:\\d+}/scheduled-messages/{message_id:\\d+}", guild_scheduled_messages)
+    app.router.add_delete("/api/guilds/{guild_id:\\d+}/scheduled-messages/{message_id:\\d+}", guild_scheduled_messages)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/patch-updates/preview", guild_game_patch_preview)
     app.router.add_post("/api/guilds/{guild_id:\\d+}/patch-updates/test", guild_game_patch_test)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/verification", get_guild_verification)
