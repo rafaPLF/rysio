@@ -13,11 +13,16 @@ from bot.modules.translation.service import (
     MAX_INPUT_LENGTH,
     MISSING_API_KEY_MESSAGE,
     DeepLProvider,
+    Translation,
     TranslationError,
     TranslationProvider,
     locale_target,
     source_label,
 )
+
+RYSIO_BLUE = 0x5B88FF
+LayoutView = getattr(discord.ui, "LayoutView", None)
+TranslationViewBase = LayoutView or discord.ui.View
 
 
 class TranslationCog(commands.Cog):
@@ -89,21 +94,17 @@ class TranslationCog(commands.Cog):
             raise TranslationError("You can request three translations every 15 seconds. Try again shortly.")
 
         result = await self.provider.translate(text, target)
-        output = discord.utils.escape_markdown(discord.utils.escape_mentions(result.text))
-        attachments = []
-        if len(output) > 4000:
-            attachments.append(discord.File(BytesIO(result.text.encode()), filename="translation.txt"))
-            output = output[:3900] + "\n\nFull translation attached."
-        embed = discord.Embed(title=f"{source_label(result.source)} → {LANGUAGES[target]}", description=output)
         if view is None:
             view = TranslationView(self, interaction.user.id, text, target)
+        embed, attachments = view.render(result, target)
         await interaction.edit_original_response(
-            embed=embed, view=view, attachments=attachments, allowed_mentions=discord.AllowedMentions.none(),
+            view=view, attachments=attachments, allowed_mentions=discord.AllowedMentions.none(),
+            **({"embed": embed} if embed is not None else {}),
         )
         view.target = target
 
 
-class TranslationView(discord.ui.View):
+class TranslationView(TranslationViewBase):
     def __init__(self, cog: TranslationCog, user_id: int, text: str, target: str) -> None:
         super().__init__(timeout=180)
         self.cog = cog
@@ -111,10 +112,45 @@ class TranslationView(discord.ui.View):
         self.text = text
         self.busy = False
         self.target = target
-        self.language.options = [
-            discord.SelectOption(label=name, value=code)
-            for code, name in LANGUAGES.items()
-        ]
+        self.language = discord.ui.Select(
+            placeholder="Change language",
+            custom_id="rysio:translate:language",
+            options=[discord.SelectOption(label=name, value=code) for code, name in LANGUAGES.items()],
+        )
+        self.language.callback = self.change_language
+        if LayoutView is None:
+            self.add_item(self.language)
+        else:
+            self.result = discord.ui.TextDisplay(" ")
+            self.direction = discord.ui.TextDisplay(" ")
+            self.actions = discord.ui.ActionRow(self.language)
+            self.card = discord.ui.Container(accent_colour=RYSIO_BLUE)
+            self.add_item(self.card)
+
+    def render(self, result: Translation, target: str) -> tuple[discord.Embed | None, list[discord.File]]:
+        output = discord.utils.escape_markdown(discord.utils.escape_mentions(result.text))
+        direction = f"{source_label(result.source)} → {LANGUAGES[target]}"
+        attachments = []
+        if len(output) > 3900:
+            attachments.append(discord.File(BytesIO(result.text.encode()), filename="translation.txt"))
+            output = output[:3850].rstrip() + "…"
+        short = len(output) <= 90 and "\n" not in output
+
+        if LayoutView is None:
+            embed = discord.Embed(
+                title=output if short else None, description=None if short else output, colour=RYSIO_BLUE,
+            )
+            embed.set_footer(text=direction)
+            return embed, attachments
+
+        self.result.content = f"### {output}" if short else output
+        self.direction.content = f"-# {direction}"
+        self.card.clear_items()
+        self.card.add_item(self.result).add_item(self.direction)
+        if attachments:
+            self.card.add_item(discord.ui.File("attachment://translation.txt"))
+        self.card.add_item(discord.ui.Separator()).add_item(self.actions)
+        return None, attachments
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if self.user_id == interaction.user.id:
@@ -125,9 +161,8 @@ class TranslationView(discord.ui.View):
     async def on_timeout(self) -> None:
         self.text = ""
 
-    @discord.ui.select(placeholder="Change language", custom_id="rysio:translate:language")
-    async def language(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
-        target = select.values[0]
+    async def change_language(self, interaction: discord.Interaction) -> None:
+        target = self.language.values[0]
         if target == self.target:
             await interaction.response.defer()
             return
