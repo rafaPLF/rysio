@@ -19,6 +19,7 @@ class NotificationSubscriptionRepository:
         announce_channel_id: int,
         mention_role_id: int | None,
         last_seen_content_id: str | None,
+        preserve_existing_cursor: bool = False,
     ) -> NotificationSubscription:
         existing = await self.get_by_target(guild_id=guild_id, platform=platform, target=target)
         if existing is None:
@@ -36,7 +37,7 @@ class NotificationSubscriptionRepository:
             existing.announce_channel_id = announce_channel_id
             existing.mention_role_id = mention_role_id
             existing.enabled = True
-            if last_seen_content_id is not None:
+            if last_seen_content_id is not None and not preserve_existing_cursor:
                 existing.last_seen_content_id = last_seen_content_id
         await self.session.flush()
         return existing
@@ -73,8 +74,8 @@ class NotificationSubscriptionRepository:
         )
         return result.scalar_one_or_none()
 
-    async def get_by_id(self, subscription_id: int) -> NotificationSubscription | None:
-        return await self.session.get(NotificationSubscription, subscription_id)
+    async def get_by_id(self, subscription_id: int, *, lock: bool = False) -> NotificationSubscription | None:
+        return await self.session.get(NotificationSubscription, subscription_id, with_for_update=lock)
 
     async def update_subscription(
         self,

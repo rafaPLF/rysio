@@ -1,27 +1,32 @@
 from __future__ import annotations
 
+import hashlib
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
 import discord
 
 from bot.database.repositories.notification_repo import NotificationSubscriptionRepository
+from bot.modules.notifications.content import NotificationContent
+from bot.modules.notifications.social import (
+    SOCIAL_PLATFORMS,
+    fetch_instagram_posts,
+    fetch_tiktok_posts,
+    normalize_social_target,
+)
 
 YOUTUBE_ATOM_NS = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
 
 
-@dataclass(slots=True)
-class NotificationContent:
-    content_id: str
-    title: str
-    url: str
-    creator_name: str
-    description: str | None = None
-    thumbnail_url: str | None = None
-    platform_label: str = ""
+def _post_position(post: NotificationContent) -> tuple[int, str]:
+    return post.published_at, post.content_id
+
+
+def _social_cursor(value: str | None) -> tuple[int, str]:
+    timestamp, _, post_id = (value or "").partition(":")
+    return (int(timestamp), post_id) if timestamp.isdecimal() and len(timestamp) <= 12 else (int(time.time()), "~")
 
 
 class NotificationService:
@@ -41,6 +46,22 @@ class NotificationService:
             await self._session.close()
             self._session = None
 
+    async def _fetch_social_posts(self, bot, guild_id: int, platform: str, target: str) -> list[NotificationContent]:
+        await self.startup()
+        assert self._session is not None
+        if platform == "instagram":
+            return await fetch_instagram_posts(self._session, bot.settings, target)
+        return await fetch_tiktok_posts(self._session, bot, guild_id, target)
+
+    async def _initial_content(self, bot, guild_id: int, platform: str, target: str) -> tuple[str | None, bool]:
+        if platform in SOCIAL_PLATFORMS:
+            baseline = int(time.time())
+            posts = await self._fetch_social_posts(bot, guild_id, platform, target)
+            timestamp, post_id = max((baseline, "~"), max(map(_post_position, posts), default=(0, "")))
+            return f"{timestamp}:{post_id}", bool(posts)
+        latest = await self.fetch_latest_content(bot, platform, target)
+        return (latest.content_id if latest and platform == "youtube" else None), latest is not None
+
     async def add_subscription(
         self,
         bot: discord.Client,
@@ -54,10 +75,8 @@ class NotificationService:
         normalized_platform = self.normalize_platform(platform)
         normalized_target = self.normalize_target(normalized_platform, target)
         await bot.guild_config.ensure_guild(bot.database, guild_id)  # type: ignore[attr-defined]
-        initial_content = await self.fetch_latest_content(bot, normalized_platform, normalized_target)
-        initial_content_found = initial_content is not None
-        initial_last_seen_content_id = (
-            initial_content.content_id if initial_content and normalized_platform == "youtube" else None
+        initial_last_seen_content_id, initial_content_found = await self._initial_content(
+            bot, guild_id, normalized_platform, normalized_target,
         )
 
         async with bot.database.session() as session:  # type: ignore[attr-defined]
@@ -69,6 +88,7 @@ class NotificationService:
                 announce_channel_id=announce_channel_id,
                 mention_role_id=mention_role_id,
                 last_seen_content_id=initial_last_seen_content_id,
+                preserve_existing_cursor=normalized_platform in SOCIAL_PLATFORMS,
             )
         return subscription, initial_content_found
 
@@ -99,17 +119,18 @@ class NotificationService:
     ):
         normalized_platform = self.normalize_platform(platform)
         normalized_target = self.normalize_target(normalized_platform, target)
-        initial_content = await self.fetch_latest_content(bot, normalized_platform, normalized_target)
-        initial_content_found = initial_content is not None
-        initial_last_seen_content_id = (
-            initial_content.content_id if initial_content and normalized_platform == "youtube" else None
-        )
-
         async with bot.database.session() as session:  # type: ignore[attr-defined]
             repo = NotificationSubscriptionRepository(session)
-            subscription = await repo.get_by_id(subscription_id)
+            subscription = await repo.get_by_id(subscription_id, lock=True)
             if subscription is None or subscription.guild_id != guild_id:
-                return None, None, False
+                return None, False
+            same_social_target = (
+                normalized_platform in SOCIAL_PLATFORMS
+                and (subscription.platform, subscription.target) == (normalized_platform, normalized_target)
+            )
+            initial_last_seen_content_id, initial_content_found = (None, False) if same_social_target else (
+                await self._initial_content(bot, guild_id, normalized_platform, normalized_target)
+            )
             subscription = await repo.update_subscription(
                 subscription,
                 platform=normalized_platform,
@@ -137,8 +158,9 @@ class NotificationService:
             repo = NotificationSubscriptionRepository(session)
             subscriptions = await repo.list_enabled()
 
+        social_cache: dict = {}
         for subscription in subscriptions:
-            await self._process_subscription(bot, subscription)
+            await self._process_subscription(bot, subscription, social_cache)
 
     async def poll_guild(self, bot: discord.Client, guild_id: int) -> int:
         if getattr(bot, "is_guild_blocked", lambda _guild_id: False)(guild_id):
@@ -151,12 +173,13 @@ class NotificationService:
             subscriptions = await repo.list_for_guild(guild_id)
 
         processed = 0
+        social_cache: dict = {}
         for subscription in subscriptions:
-            await self._process_subscription(bot, subscription)
+            await self._process_subscription(bot, subscription, social_cache)
             processed += 1
         return processed
 
-    async def _process_subscription(self, bot: discord.Client, subscription) -> None:
+    async def _process_subscription(self, bot: discord.Client, subscription, social_cache: dict) -> None:
         if not getattr(subscription, "enabled", True):
             return
         if getattr(bot, "is_guild_blocked", lambda _guild_id: False)(subscription.guild_id):
@@ -167,6 +190,10 @@ class NotificationService:
         ):
             return
 
+        if subscription.platform in SOCIAL_PLATFORMS:
+            await self._process_social_subscription(bot, subscription, social_cache)
+            return
+
         try:
             content = await self.fetch_latest_content(bot, subscription.platform, subscription.target)
         except Exception:
@@ -175,41 +202,72 @@ class NotificationService:
         if content is None or content.content_id == subscription.last_seen_content_id:
             return
 
+        if await self._announce(bot, subscription, content):
+            async with bot.database.session() as session:  # type: ignore[attr-defined]
+                repo = NotificationSubscriptionRepository(session)
+                await repo.update_last_seen_content_id(subscription.id, content.content_id)
+
+    async def _process_social_subscription(self, bot, subscription, cache: dict) -> None:
+        platform, target = subscription.platform, subscription.target
+        key = (platform, target, subscription.guild_id if platform == "tiktok" else None)
+        if key not in cache:
+            try:
+                cache[key] = await self._fetch_social_posts(bot, subscription.guild_id, platform, target)
+            except ValueError:
+                cache[key] = []
+        if not cache[key]:
+            return
+        async with bot.database.session() as session:
+            current = await NotificationSubscriptionRepository(session).get_by_id(subscription.id, lock=True)
+            if current is None or not current.enabled or (current.platform, current.target) != (platform, target):
+                return
+            cursor = _social_cursor(current.last_seen_content_id)
+            for post in sorted(cache[key], key=_post_position):
+                position = _post_position(post)
+                if position <= cursor:
+                    continue
+                nonce = hashlib.blake2s(f"social:{current.id}:{post.content_id}".encode(), digest_size=12).hexdigest()
+                if not await self._announce(bot, current, post, nonce=nonce):
+                    return
+                cursor = position
+                current.last_seen_content_id = f"{post.published_at}:{post.content_id}"
+
+    async def _announce(self, bot, subscription, content: NotificationContent, *, nonce: str | None = None) -> bool:
         guild = bot.get_guild(subscription.guild_id)
         if guild is None:
-            return
+            return False
 
         channel = guild.get_channel(subscription.announce_channel_id)
         if not isinstance(channel, discord.TextChannel):
-            return
+            return False
 
         bot_member = guild.me or guild.get_member(bot.user.id)  # type: ignore[attr-defined]
         if bot_member is None:
-            return
+            return False
         permissions = channel.permissions_for(bot_member)
         if not (permissions.view_channel and permissions.send_messages and permissions.embed_links):
-            return
+            return False
 
         embed = self._build_announcement_embed(content)
         try:
-            message_content = self._build_announcement_message(subscription, content, guild)
-            allowed_mentions = discord.AllowedMentions(roles=True)
-            await channel.send(content=message_content, embed=embed, allowed_mentions=allowed_mentions)
-        except discord.HTTPException:
-            return
-
-        async with bot.database.session() as session:  # type: ignore[attr-defined]
-            repo = NotificationSubscriptionRepository(session)
-            await repo.update_last_seen_content_id(subscription.id, content.content_id)
+            role = guild.get_role(subscription.mention_role_id) if subscription.mention_role_id else None
+            message_content = self._build_announcement_message(content, role)
+            allowed_mentions = discord.AllowedMentions(roles=[role] if role else False, everyone=False, users=False, replied_user=False)
+            await channel.send(content=message_content, embed=embed, allowed_mentions=allowed_mentions, nonce=nonce)
+        except (discord.HTTPException, aiohttp.ClientError, TimeoutError):
+            return False
+        return True
 
     def normalize_platform(self, platform: str) -> str:
         normalized = platform.strip().lower()
-        if normalized not in {"youtube", "twitch", "kick"}:
+        if normalized not in {"youtube", "twitch", "kick"} | SOCIAL_PLATFORMS:
             raise ValueError("unsupported_platform")
         return normalized
 
     def normalize_target(self, platform: str, target: str) -> str:
         raw = target.strip()
+        if platform in SOCIAL_PLATFORMS:
+            return normalize_social_target(platform, raw)
         if platform == "youtube":
             if "/channel/" in raw:
                 raw = raw.split("/channel/", 1)[1].split("/", 1)[0]
@@ -393,7 +451,7 @@ class NotificationService:
             title=content.title,
             url=content.url,
             description=content.description,
-            color=discord.Color.purple() if content.platform_label == "Twitch" else discord.Color.red(),
+            color={"Twitch": discord.Color.purple(), "Instagram": 0xE1306C, "TikTok": 0x252A37}.get(content.platform_label, discord.Color.red()),
         )
         embed.add_field(name="Plattform", value=content.platform_label, inline=True)
         embed.add_field(name="Creator", value=content.creator_name, inline=True)
@@ -402,19 +460,15 @@ class NotificationService:
             embed.set_image(url=content.thumbnail_url)
         return embed
 
-    def _build_announcement_message(
-        self,
-        subscription,
-        content: NotificationContent,
-        guild: discord.Guild,
-    ) -> str:
-        prefix = ""
-        mention_role_id = getattr(subscription, "mention_role_id", None)
-        if mention_role_id:
-            role = guild.get_role(mention_role_id)
-            if role is not None:
-                prefix = f"{role.mention} "
-        return f"{prefix}{content.creator_name} ist jetzt live!"
+    def _build_announcement_message(self, content: NotificationContent, role: discord.Role | None) -> str:
+        prefix = f"{role.mention} " if role else ""
+        creator = discord.utils.escape_markdown(content.creator_name)
+        if content.platform_label == "Instagram":
+            kind = "ein neues Reel" if content.title == "Neues Reel" else "einen neuen Beitrag"
+            return f"{prefix}{creator} hat {kind} auf Instagram veröffentlicht."
+        if content.platform_label == "TikTok":
+            return f"{prefix}{creator} hat ein neues Video auf TikTok veröffentlicht."
+        return f"{prefix}{creator} ist jetzt live!"
 
     def _parse_kick_channel_payload(self, slug: str, payload: dict[str, Any]) -> NotificationContent | None:
         livestream = payload.get("stream") or payload.get("livestream") or payload.get("broadcast")
