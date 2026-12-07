@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -10,10 +11,37 @@ import discord
 from sqlalchemy import delete, select
 
 from bot.database.models.game_patch import GamePatchDelivery, GamePatchRelease, GamePatchSettings
-from bot.modules.game_patches.sources import GAMES, Patch, fetch_patches
+from bot.modules.game_patches.sources import GAMES, Patch, enrich_patch, fetch_patches
 
 logger = logging.getLogger(__name__)
 RETENTION = timedelta(days=14)
+SOURCE_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, TypeError)
+
+
+class LatestPatchPreview:
+    def __init__(self) -> None:
+        self._cache: dict[str, tuple[float, Patch]] = {}
+        self._locks = {key: asyncio.Lock() for key in GAMES}
+
+    async def get(self, game_key: str) -> Patch:
+        async with self._locks[game_key]:
+            cached = self._cache.get(game_key)
+            if cached and time.monotonic() - cached[0] < 600:
+                return cached[1]
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+                    patches = await fetch_patches(session, GAMES[game_key])
+                    published = [patch for patch in patches if patch.published_at <= datetime.now(timezone.utc)]
+                    if not published:
+                        raise ValueError("No published patches available")
+                    patch = max(published, key=lambda item: item.published_at)
+                    patch = await enrich_patch(session, GAMES[game_key], patch)
+            except SOURCE_ERRORS:
+                if cached:
+                    return cached[1]
+                raise
+            self._cache[game_key] = time.monotonic(), patch
+            return patch
 
 
 def patch_channel(guild: discord.Guild, channel_id: int) -> discord.TextChannel | None:
@@ -40,9 +68,11 @@ def patch_message(game_key: str, patch: Patch | GamePatchRelease, *, test: bool 
     timestamp = patch.published_at
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
+    notes = patch.summary.splitlines()
+    description = "\n".join(f"• {discord.utils.escape_markdown(line)}" for line in notes)
     embed = discord.Embed(
         title=discord.utils.escape_markdown(patch.title)[:256],
-        description=discord.utils.escape_markdown(patch.summary) or None,
+        description=("**Änderungen im Überblick**\n" + description) if description else None,
         colour=game.color, timestamp=timestamp,
     )
     embed.set_author(name=game.name)
@@ -53,19 +83,22 @@ def patch_message(game_key: str, patch: Patch | GamePatchRelease, *, test: bool 
     return {"embed": embed, "view": ui, "allowed_mentions": discord.AllowedMentions.none()}
 
 
-async def send_test_post(channel: discord.TextChannel, game_key: str) -> discord.Message:
-    sample = Patch(
-        "test", "So sehen neue Patch-Updates aus",
-        "Rysio veröffentlicht hier neue Patchnotizen für dieses Spiel. Über den Button kommst du zur offiziellen Quelle.",
-        GAMES[game_key].source, datetime.now(timezone.utc),
-    )
-    return await channel.send(**patch_message(game_key, sample, test=True))
+async def send_test_post(channel: discord.TextChannel, game_key: str, patch: Patch) -> discord.Message:
+    return await channel.send(**patch_message(game_key, patch, test=True))
+
+
+async def _with_details(session: aiohttp.ClientSession, game_key: str, patch: Patch) -> Patch | None:
+    try:
+        return await enrich_patch(session, GAMES[game_key], patch)
+    except SOURCE_ERRORS as error:
+        logger.warning("Could not fetch patch details for %s/%s: %s", game_key, patch.source_id, error)
+        return None
 
 
 async def _fetch_game(session: aiohttp.ClientSession, game_key: str) -> tuple[str, list[Patch]]:
     try:
         return game_key, await fetch_patches(session, GAMES[game_key])
-    except (aiohttp.ClientError, TimeoutError, ValueError, TypeError) as error:
+    except SOURCE_ERRORS as error:
         logger.warning("Could not fetch patch updates for %s: %s", game_key, error)
         return game_key, []
 
@@ -78,23 +111,30 @@ async def poll_patch_updates(bot) -> None:
         settings = list(await db.scalars(select(GamePatchSettings)))
         await db.execute(delete(GamePatchRelease).where(GamePatchRelease.published_at < cutoff))
         await db.execute(delete(GamePatchDelivery).where(GamePatchDelivery.sent_at < cutoff))
+        known = set((await db.execute(select(GamePatchRelease.game, GamePatchRelease.source_id))).tuples().all())
     games = {game for entry in settings for game in entry.games if game in GAMES}
     if not games:
         return
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18)) as session:
         results = await asyncio.gather(*(_fetch_game(session, key) for key in games))
+        new_patches = {
+            (game_key, patch.source_id): patch for game_key, patches in results for patch in patches
+            if patch.published_at >= cutoff and (game_key, patch.source_id) not in known
+        }
+        details = await asyncio.gather(*(
+            _with_details(session, game_key, patch) for (game_key, _), patch in new_patches.items()
+        ))
 
     now = datetime.now(timezone.utc)
     async with bot.database.session() as db:
-        for game_key, patches in results:
-            for patch in {item.source_id: item for item in patches}.values():
-                if patch.published_at < cutoff or await db.get(GamePatchRelease, (game_key, patch.source_id)):
-                    continue
-                db.add(GamePatchRelease(
-                    game=game_key, source_id=patch.source_id, title=patch.title,
-                    summary=patch.summary, url=patch.url, published_at=patch.published_at,
-                ))
+        for (game_key, _), patch in zip(new_patches, details):
+            if patch is None:
+                continue
+            db.add(GamePatchRelease(
+                game=game_key, source_id=patch.source_id, title=patch.title,
+                summary=patch.summary, url=patch.url, published_at=patch.published_at,
+            ))
         releases = list(await db.scalars(
             select(GamePatchRelease).where(GamePatchRelease.game.in_(games), GamePatchRelease.published_at <= now)
             .order_by(GamePatchRelease.published_at, GamePatchRelease.source_id),

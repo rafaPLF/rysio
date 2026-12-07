@@ -10,7 +10,7 @@ from sqlalchemy import select
 from bot.database.models.game_patch import GamePatchDelivery, GamePatchSettings
 from bot.database.session import DatabaseSessionManager
 from bot.modules.game_patches.service import configured_games, poll_patch_updates
-from bot.modules.game_patches.sources import GAMES, Patch, parse_riot, parse_steam
+from bot.modules.game_patches.sources import GAMES, Patch, parse_riot, parse_steam, riot_details
 from bot.web.app import create_web_app
 from bot.web.oauth import create_session
 
@@ -58,6 +58,15 @@ class PatchSourceTests(unittest.TestCase):
         self.assertEqual(edited["valorant"]["since"], earlier.isoformat())
         self.assertEqual(edited["cs2"]["since"], now.isoformat())
 
+    def test_patch_details_include_changes_from_different_sections(self):
+        body = """<h2>Waffen</h2><ul><li>Eintrag</li><li>Die Feuerrate der Testwaffe wurde erhöht.</li></ul>
+        <h2>Karten</h2><ul><li>Abdeckungen am Eingang zum Testbereich wurden verschoben.</li></ul>
+        <h2>Ähnliche Artikel</h2><ul><li>Dieser Link gehört nicht zur aktuellen Patchnotiz.</li></ul>"""
+        self.assertEqual(riot_details(body).splitlines(), [
+            "Waffen · Die Feuerrate der Testwaffe wurde erhöht.",
+            "Karten · Abdeckungen am Eingang zum Testbereich wurden verschoben.",
+        ])
+
 
 class GamePatchIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -88,6 +97,9 @@ class GamePatchIntegrationTests(unittest.IsolatedAsyncioTestCase):
             settings=SimpleNamespace(),
         )
         app = create_web_app(self.database, "test-secret", bot=self.bot)
+        self.latest = Patch("test", "VALORANT Patchnotes 42.1", "Die Feuerrate wurde von sechs auf sieben erhöht.",
+                            GAMES["valorant"].source, datetime.now(timezone.utc))
+        app["game_patch_preview"] = SimpleNamespace(get=AsyncMock(return_value=self.latest))
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -115,12 +127,16 @@ class GamePatchIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(games["cs2"]["enabled"])
         self.assertFalse(games["dota2"]["enabled"])
         sample = {"game": "valorant", "channel_id": "103"}
+        preview = await self.client.get(self.endpoint + "/preview?game=valorant", headers=self.owner)
+        self.assertEqual((await preview.json())["notes"], [self.latest.summary])
         blocked = await self.client.post(self.endpoint + "/test", headers=self.member, json=sample)
         self.assertEqual(blocked.status, 403)
         test = await self.client.post(self.endpoint + "/test", headers=self.owner, json=sample)
         self.assertEqual((await test.json())["message_url"], "https://discord.com/channels/101/103/100")
         await_message = self.channels[101][103].send.await_args.kwargs
         self.assertEqual(await_message["embed"].footer.text, "Rysio · Testpost")
+        self.assertEqual(await_message["embed"].title, self.latest.title)
+        self.assertIn(self.latest.summary, await_message["embed"].description)
         self.assertFalse(await_message["allowed_mentions"].everyone)
         removed = await self.client.put(self.endpoint, headers=self.owner, json={"default_channel_id": "", "games": {}})
         self.assertEqual(removed.status, 200)
@@ -149,3 +165,22 @@ class GamePatchIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.await_args.kwargs["embed"].title, "New patch")
         async with self.database.session() as db:
             self.assertEqual(len(list(await db.scalars(select(GamePatchDelivery)))), 2)
+
+    async def test_riot_patch_waits_if_its_article_temporarily_fails(self):
+        now = datetime.now(timezone.utc)
+        patch_info = Patch("new", "VALORANT Patchnotes 42.1", "Kurzbeschreibung", GAMES["valorant"].source, now)
+        detailed = Patch("new", patch_info.title, "Konkrete Änderung an der Karte", patch_info.url, now)
+        async with self.database.session() as db:
+            db.add(GamePatchSettings(
+                guild_id=101, default_channel_id=102,
+                games=configured_games(102, {"valorant": None}, None, now - timedelta(minutes=5)),
+            ))
+        channel = self.channels[101][102]
+        with (
+            patch("bot.modules.game_patches.service.fetch_patches", new=AsyncMock(return_value=[patch_info])),
+            patch("bot.modules.game_patches.service.enrich_patch", new=AsyncMock(side_effect=[TimeoutError(), detailed])),
+        ):
+            await poll_patch_updates(self.bot)
+            channel.send.assert_not_awaited()
+            await poll_patch_updates(self.bot)
+        self.assertIn(detailed.summary, channel.send.await_args.kwargs["embed"].description)

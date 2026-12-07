@@ -33,7 +33,7 @@ from bot.database.repositories.verification_repo import VerificationRepository
 from bot.database.session import DatabaseSessionManager
 from bot.modules.stats.service import StatsService
 from bot.modules.notifications.service import NotificationService
-from bot.modules.game_patches.service import configured_games, patch_channel, send_test_post
+from bot.modules.game_patches.service import SOURCE_ERRORS, LatestPatchPreview, configured_games, patch_channel, send_test_post
 from bot.modules.game_patches.sources import GAMES as PATCH_GAMES
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
 from bot.modules.translation.service import FEATURE_KEY as TRANSLATION_FEATURE_KEY
@@ -1362,6 +1362,25 @@ async def guild_game_patch_settings(request: web.Request) -> web.Response:
     return web.json_response(_game_patch_settings_payload(guild, settings))
 
 
+async def guild_game_patch_preview(request: web.Request) -> web.Response:
+    guild = await _get_authorized_guild(request)
+    if guild is None:
+        return _forbidden("guild_not_accessible")
+    if not await _session_can_manage_guild(request, guild):
+        return _forbidden("manage_guild_required")
+    game = request.query.get("game")
+    if game not in PATCH_GAMES:
+        return web.json_response({"error": "invalid_patch_settings"}, status=400)
+    try:
+        patch = await request.app["game_patch_preview"].get(game)
+    except SOURCE_ERRORS:
+        return web.json_response({"error": "patch_preview_unavailable"}, status=503)
+    return web.json_response({
+        "title": patch.title, "notes": patch.summary.splitlines(), "url": patch.url,
+        "published_at": patch.published_at.isoformat(),
+    })
+
+
 async def guild_game_patch_test(request: web.Request) -> web.Response:
     guild = await _get_authorized_guild(request)
     if guild is None:
@@ -1379,7 +1398,11 @@ async def guild_game_patch_test(request: web.Request) -> web.Response:
     if channel is None:
         return web.json_response({"error": "patch_channel_unavailable"}, status=400)
     try:
-        message = await send_test_post(channel, data["game"])
+        patch = await request.app["game_patch_preview"].get(data["game"])
+    except SOURCE_ERRORS:
+        return web.json_response({"error": "patch_preview_unavailable"}, status=503)
+    try:
+        message = await send_test_post(channel, data["game"], patch)
     except (discord.HTTPException, TimeoutError, OSError):
         return web.json_response({"error": "patch_post_failed"}, status=502)
     return web.json_response({"message_url": message.jump_url})
@@ -3249,6 +3272,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app["founder_sessions"] = {}
     app["founder_review_lock"] = asyncio.Lock()
     app["game_patch_settings_lock"] = asyncio.Lock()
+    app["game_patch_preview"] = LatestPatchPreview()
     app["notification_service"] = NotificationService()
     app["stats_service"] = StatsService()
     app["oauth_settings"] = create_oauth_settings(
@@ -3308,6 +3332,7 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_put("/api/guilds/{guild_id:\\d+}/translation", guild_translation_settings)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/patch-updates", guild_game_patch_settings)
     app.router.add_put("/api/guilds/{guild_id:\\d+}/patch-updates", guild_game_patch_settings)
+    app.router.add_get("/api/guilds/{guild_id:\\d+}/patch-updates/preview", guild_game_patch_preview)
     app.router.add_post("/api/guilds/{guild_id:\\d+}/patch-updates/test", guild_game_patch_test)
     app.router.add_get("/api/guilds/{guild_id:\\d+}/verification", get_guild_verification)
     app.router.add_put("/api/guilds/{guild_id:\\d+}/verification", save_verification_settings)

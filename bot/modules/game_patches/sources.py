@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from html import unescape
 from html.parser import HTMLParser
@@ -107,11 +107,72 @@ def parse_riot(document: str, source: str) -> list[Patch]:
     return list({patch.source_id: patch for patch in parser.patches}.values())
 
 
-def _steam_summary(contents: str) -> str:
+def _steam_text(contents: str) -> str:
     contents = re.sub(r"\[/?(?:img|video|previewyoutube)[^\]]*\].*?\[/(?:img|video|previewyoutube)\]", " ", contents, flags=re.I | re.S)
     contents = re.sub(r"\{STEAM_CLAN_LOC_IMAGE\}/\S+", " ", contents)
     contents = re.sub(r"\[(?:/?[a-z][a-z0-9]*(?:=[^\]]+)?|\*)\]", " ", contents, flags=re.I)
-    return _short_summary(contents)
+    return " ".join(unescape(contents).split())
+
+
+def _excerpt(text: str, limit: int = 155) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rsplit(" ", 1)[0].rstrip(".,;:") + "…"
+
+
+def _steam_summary(contents: str) -> str:
+    lines = [_steam_text(part) for part in re.split(r"\[\*\]|\[li\]", contents, flags=re.I)[1:]]
+    notes = list(dict.fromkeys(_excerpt(line) for line in lines if len(line) >= 24))
+    return "\n".join(notes[:3]) if notes else _short_summary(_steam_text(contents))
+
+
+class RiotDetailsParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.heading = ""
+        self.heading_text: list[str] | None = None
+        self.items: list[list[str]] = []
+        self.notes: dict[str, list[str]] = {}
+        self.finished = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.finished:
+            return
+        if tag == "h2":
+            self.heading_text = []
+        if tag == "li":
+            self.items.append([])
+
+    def handle_data(self, data: str) -> None:
+        if self.heading_text is not None:
+            self.heading_text.append(data)
+        if self.items:
+            self.items[-1].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "h2" and self.heading_text is not None:
+            self.heading = " ".join("".join(self.heading_text).split())
+            self.heading_text = None
+            if self.heading.casefold() in {"ähnliche artikel", "related articles"}:
+                self.finished = True
+        if tag == "li" and self.items:
+            line = " ".join("".join(self.items.pop()).split())
+            if self.heading and len(line) >= 32 and not line.startswith(("http://", "https://")):
+                self.notes.setdefault(self.heading, []).append(line)
+
+
+def riot_details(document: str) -> str:
+    parser = RiotDetailsParser()
+    parser.feed(document)
+    parser.close()
+    groups = list(parser.notes.items())
+    # Prefer one detail per topic before taking extra changes from the same section.
+    notes = []
+    for index in range(3):
+        for heading, lines in groups:
+            if index < len(lines):
+                notes.append(_excerpt(f"{heading.capitalize() if heading.isupper() else heading} · {lines[index]}"))
+                if len(notes) == 3:
+                    return "\n".join(notes)
+    return "\n".join(notes)
 
 
 def parse_steam(payload: dict, game: Game) -> list[Patch]:
@@ -141,9 +202,7 @@ def parse_steam(payload: dict, game: Game) -> list[Patch]:
     return patches
 
 
-async def fetch_patches(session: aiohttp.ClientSession, game: Game) -> list[Patch]:
-    url = STEAM_NEWS_URL if game.steam_app else game.source
-    params = {"appid": game.steam_app, "feeds": STEAM_FEED, "count": 20, "maxlength": 0} if game.steam_app else None
+async def _fetch_text(session: aiohttp.ClientSession, url: str, *, params: dict | None = None) -> str:
     async with session.get(url, params=params, allow_redirects=False) as response:
         if response.status != 200:
             raise ValueError(f"Source returned HTTP {response.status}")
@@ -152,5 +211,18 @@ async def fetch_patches(session: aiohttp.ClientSession, game: Game) -> list[Patc
             body.extend(chunk)
             if len(body) > MAX_RESPONSE_BYTES:
                 raise ValueError("Patch source response exceeds size limit")
-    result = body.decode("utf-8-sig")
+    return body.decode("utf-8-sig")
+
+
+async def fetch_patches(session: aiohttp.ClientSession, game: Game) -> list[Patch]:
+    url = STEAM_NEWS_URL if game.steam_app else game.source
+    params = {"appid": game.steam_app, "feeds": STEAM_FEED, "count": 20, "maxlength": 0} if game.steam_app else None
+    result = await _fetch_text(session, url, params=params)
     return parse_steam(json.loads(result), game) if game.steam_app else parse_riot(result, game.source)
+
+
+async def enrich_patch(session: aiohttp.ClientSession, game: Game, patch: Patch) -> Patch:
+    if game.steam_app:
+        return patch
+    article = await _fetch_text(session, patch.url.rstrip("/") + "/")
+    return replace(patch, summary=riot_details(article) or patch.summary)
