@@ -36,7 +36,6 @@ from bot.database.repositories.verification_repo import VerificationRepository
 from bot.database.session import DatabaseSessionManager
 from bot.modules.stats.service import StatsService
 from bot.modules.notifications.service import NotificationService
-from bot.modules.notifications.tiktok import TikTokSourceError, list_tiktok_accounts, tiktok_configured
 from bot.modules.game_patches.service import SOURCE_ERRORS, LatestPatchPreview, configured_games, patch_channel, send_test_post
 from bot.modules.game_patches.sources import GAMES as PATCH_GAMES, visible_patch_notes
 from bot.modules.tickets.views import MAX_OPEN_TICKETS_PER_USER, TicketCreateView
@@ -72,7 +71,6 @@ from bot.web.oauth import (
     pop_state,
 )
 from bot.web.viewer_page import render_logs_viewer_page
-from bot.web.tiktok import TIKTOK_CALLBACK, TIKTOK_START, finish_tiktok_connection, new_tiktok_connection, tiktok_start
 
 
 BRANDING_IMAGE_MAX_BYTES = 4 * 1024 * 1024
@@ -731,8 +729,6 @@ async def auth_middleware(request: web.Request, handler):
         "/api/health",
         "/api/oauth/discord/login",
         "/api/oauth/discord/callback",
-        TIKTOK_START,
-        TIKTOK_CALLBACK,
         LOGIN_PATH,
         APPLY_PATH,
         "/api/communities",
@@ -875,7 +871,6 @@ async def get_guild_overview(request: web.Request) -> web.Response:
         plan = await premium_repo.get_active_plan(guild.id)
         verification = await verification_repo.get_settings(guild.id)
         notifications = await notification_repo.list_for_guild(guild.id)
-        tiktok_accounts = await list_tiktok_accounts(session, guild.id)
         stats = await stat_repo.list_for_guild(guild.id)
         panels = await ticket_repo.get_panels_for_guild(guild.id)
         active_tickets = await ticket_repo.get_active_tickets_for_guild(guild.id)
@@ -927,10 +922,6 @@ async def get_guild_overview(request: web.Request) -> web.Response:
             key=lambda item: (-item["position"], item["name"].lower()),
         ),
         "notifications": [_serialize_notification_subscription(subscription, guild) for subscription in notifications],
-        "notification_sources": {
-            "tiktok": tiktok_configured(bot.settings) and bool(request.app["oauth_settings"].panel_public_url),
-            "tiktok_accounts": tiktok_accounts,
-        },
         "stats": [_serialize_stat_channel(entry, guild) for entry in stats],
         "verification": _serialize_verification_settings(verification, guild, enabled=bool(settings.verification_enabled)),
         "welcome": _serialize_welcome_settings(settings, guild),
@@ -1720,23 +1711,6 @@ async def get_guild_verification(request: web.Request) -> web.Response:
     )
 
 
-async def start_tiktok_connection(request: web.Request) -> web.Response:
-    guild = await _get_authorized_guild(request)
-    if guild is None or not await _session_can_manage_guild(request, guild):
-        return _forbidden("guild_manage_required")
-    return new_tiktok_connection(request, guild.id)
-
-
-async def tiktok_callback(request: web.Request) -> web.Response:
-    return await finish_tiktok_connection(request, _session_can_manage_guild)
-
-
-def _tiktok_notification_error(exc: TikTokSourceError) -> web.Response:
-    error = str(exc)
-    status = 503 if error.endswith("_not_configured") or error == "tiktok_api_unavailable" else 400
-    return web.json_response({"error": error}, status=status)
-
-
 async def create_notification_subscription(request: web.Request) -> web.Response:
     guild = await _get_authorized_guild(request)
     if guild is None:
@@ -1790,8 +1764,6 @@ async def create_notification_subscription(request: web.Request) -> web.Response
             announce_channel_id=channel.id,
             mention_role_id=mention_role.id if mention_role else None,
         )
-    except TikTokSourceError as exc:
-        return _tiktok_notification_error(exc)
     except ValueError:
         return web.json_response({"error": "unsupported_platform"}, status=400)
 
@@ -1859,8 +1831,6 @@ async def update_notification_subscription(request: web.Request) -> web.Response
             announce_channel_id=channel.id,
             mention_role_id=mention_role.id if mention_role else None,
         )
-    except TikTokSourceError as exc:
-        return _tiktok_notification_error(exc)
     except ValueError:
         return web.json_response({"error": "unsupported_platform"}, status=400)
 
@@ -3421,7 +3391,6 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app["oauth_states"] = {}
     app["panel_sessions"] = {}
     app["founder_oauth_states"] = {}
-    app["tiktok_oauth_flows"] = {}
     app["founder_sessions"] = {}
     app["founder_review_lock"] = asyncio.Lock()
     app["game_patch_settings_lock"] = asyncio.Lock()
@@ -3443,8 +3412,6 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_get(APPLY_PATH, founder_selection)
     app.router.add_post(APPLY_PATH, founder_submit)
     app.router.add_get("/api/communities", public_communities)
-    app.router.add_get(TIKTOK_START, tiktok_start)
-    app.router.add_get(TIKTOK_CALLBACK, tiktok_callback)
     app.router.add_get("/api/panel/session", get_panel_session)
     app.router.add_get("/api/admin/founders", admin_founders)
     app.router.add_put("/api/admin/communities/{guild_id:\\d+}", admin_list_community)
@@ -3498,7 +3465,6 @@ def create_web_app(database: DatabaseSessionManager, api_token: str, allowed_ori
     app.router.add_put("/api/guilds/{guild_id:\\d+}/verification", save_verification_settings)
     app.router.add_delete("/api/guilds/{guild_id:\\d+}/verification", delete_verification_settings)
     app.router.add_post("/api/guilds/{guild_id:\\d+}/notifications", create_notification_subscription)
-    app.router.add_post("/api/guilds/{guild_id:\\d+}/notifications/tiktok/connect", start_tiktok_connection)
     app.router.add_patch("/api/guilds/{guild_id:\\d+}/notifications/{subscription_id:\\d+}", update_notification_subscription)
     app.router.add_delete("/api/guilds/{guild_id:\\d+}/notifications/{subscription_id:\\d+}", delete_notification_subscription)
     app.router.add_post("/api/guilds/{guild_id:\\d+}/notifications/check", check_guild_notifications)

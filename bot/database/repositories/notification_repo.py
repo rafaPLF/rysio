@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.database.models.notification_subscription import NotificationSubscription
+from bot.database.models.notification_subscription import NOTIFICATION_PLATFORMS, NotificationSubscription
 
 
 class NotificationSubscriptionRepository:
@@ -19,7 +19,6 @@ class NotificationSubscriptionRepository:
         announce_channel_id: int,
         mention_role_id: int | None,
         last_seen_content_id: str | None,
-        preserve_existing_cursor: bool = False,
     ) -> NotificationSubscription:
         existing = await self.get_by_target(guild_id=guild_id, platform=platform, target=target)
         if existing is None:
@@ -37,7 +36,7 @@ class NotificationSubscriptionRepository:
             existing.announce_channel_id = announce_channel_id
             existing.mention_role_id = mention_role_id
             existing.enabled = True
-            if last_seen_content_id is not None and not preserve_existing_cursor:
+            if last_seen_content_id is not None:
                 existing.last_seen_content_id = last_seen_content_id
         await self.session.flush()
         return existing
@@ -45,7 +44,10 @@ class NotificationSubscriptionRepository:
     async def list_for_guild(self, guild_id: int) -> list[NotificationSubscription]:
         result = await self.session.execute(
             select(NotificationSubscription)
-            .where(NotificationSubscription.guild_id == guild_id)
+            .where(
+                NotificationSubscription.guild_id == guild_id,
+                NotificationSubscription.platform.in_(NOTIFICATION_PLATFORMS),
+            )
             .order_by(NotificationSubscription.platform, NotificationSubscription.target)
         )
         return list(result.scalars().all())
@@ -53,7 +55,10 @@ class NotificationSubscriptionRepository:
     async def list_enabled(self) -> list[NotificationSubscription]:
         result = await self.session.execute(
             select(NotificationSubscription)
-            .where(NotificationSubscription.enabled.is_(True))
+            .where(
+                NotificationSubscription.enabled.is_(True),
+                NotificationSubscription.platform.in_(NOTIFICATION_PLATFORMS),
+            )
             .order_by(NotificationSubscription.guild_id, NotificationSubscription.platform, NotificationSubscription.target)
         )
         return list(result.scalars().all())
@@ -74,8 +79,8 @@ class NotificationSubscriptionRepository:
         )
         return result.scalar_one_or_none()
 
-    async def get_by_id(self, subscription_id: int, *, lock: bool = False) -> NotificationSubscription | None:
-        return await self.session.get(NotificationSubscription, subscription_id, with_for_update=lock)
+    async def get_by_id(self, subscription_id: int) -> NotificationSubscription | None:
+        return await self.session.get(NotificationSubscription, subscription_id)
 
     async def update_subscription(
         self,

@@ -24,10 +24,6 @@ class Settings:
     twitch_client_secret: str = ""
     kick_client_id: str = ""
     kick_client_secret: str = ""
-    tiktok_client_key: str = ""
-    tiktok_client_secret: str = field(default="", repr=False)
-    tiktok_redirect_uri: str = ""
-    tiktok_token_encryption_key: str = field(default="", repr=False)
     deepl_api_key: str = field(default="", repr=False)
     bot_prefix: str = "!"
     default_language: str = "de"
@@ -93,10 +89,6 @@ def get_settings() -> Settings:
         twitch_client_secret=os.getenv("TWITCH_CLIENT_SECRET", "").strip(),
         kick_client_id=os.getenv("KICK_CLIENT_ID", "").strip(),
         kick_client_secret=os.getenv("KICK_CLIENT_SECRET", "").strip(),
-        tiktok_client_key=os.getenv("TIKTOK_CLIENT_KEY", "").strip(),
-        tiktok_client_secret=os.getenv("TIKTOK_CLIENT_SECRET", "").strip(),
-        tiktok_redirect_uri=os.getenv("TIKTOK_REDIRECT_URI", "").strip(),
-        tiktok_token_encryption_key=os.getenv("TIKTOK_TOKEN_ENCRYPTION_KEY", "").strip(),
         deepl_api_key=os.getenv("DEEPL_API_KEY", "").strip(),
         bot_prefix=os.getenv("BOT_PREFIX", "!").strip() or "!",
         default_language=os.getenv("DEFAULT_LANGUAGE", "de").strip() or "de",

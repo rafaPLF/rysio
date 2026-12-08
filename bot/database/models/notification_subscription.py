@@ -8,6 +8,8 @@ from sqlalchemy.sql import func
 
 from bot.database.base import Base
 
+NOTIFICATION_PLATFORMS = ("youtube", "twitch", "kick")
+
 
 class NotificationSubscription(Base):
     __tablename__ = "notification_subscriptions"

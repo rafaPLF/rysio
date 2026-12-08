@@ -1,27 +1,28 @@
 from __future__ import annotations
 
-import hashlib
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
 import discord
 
+from bot.database.models.notification_subscription import NOTIFICATION_PLATFORMS
 from bot.database.repositories.notification_repo import NotificationSubscriptionRepository
-from bot.modules.notifications.content import NotificationContent
-from bot.modules.notifications.tiktok import TikTokSourceError, fetch_tiktok_posts, normalize_tiktok_target
 
 YOUTUBE_ATOM_NS = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
 
 
-def _post_position(post: NotificationContent) -> tuple[int, str]:
-    return post.published_at, post.content_id
-
-
-def _tiktok_cursor(value: str | None) -> tuple[int, str]:
-    timestamp, _, post_id = (value or "").partition(":")
-    return (int(timestamp), post_id) if timestamp.isdecimal() and len(timestamp) <= 12 else (int(time.time()), "~")
+@dataclass(slots=True)
+class NotificationContent:
+    content_id: str
+    title: str
+    url: str
+    creator_name: str
+    description: str | None = None
+    thumbnail_url: str | None = None
+    platform_label: str = ""
 
 
 class NotificationService:
@@ -41,20 +42,6 @@ class NotificationService:
             await self._session.close()
             self._session = None
 
-    async def _fetch_tiktok_posts(self, bot, guild_id: int, target: str) -> list[NotificationContent]:
-        await self.startup()
-        assert self._session is not None
-        return await fetch_tiktok_posts(self._session, bot, guild_id, target)
-
-    async def _initial_content(self, bot, guild_id: int, platform: str, target: str) -> tuple[str | None, bool]:
-        if platform == "tiktok":
-            baseline = int(time.time())
-            posts = await self._fetch_tiktok_posts(bot, guild_id, target)
-            timestamp, post_id = max((baseline, "~"), max(map(_post_position, posts), default=(0, "")))
-            return f"{timestamp}:{post_id}", bool(posts)
-        latest = await self.fetch_latest_content(bot, platform, target)
-        return (latest.content_id if latest and platform == "youtube" else None), latest is not None
-
     async def add_subscription(
         self,
         bot: discord.Client,
@@ -68,8 +55,10 @@ class NotificationService:
         normalized_platform = self.normalize_platform(platform)
         normalized_target = self.normalize_target(normalized_platform, target)
         await bot.guild_config.ensure_guild(bot.database, guild_id)  # type: ignore[attr-defined]
-        initial_last_seen_content_id, initial_content_found = await self._initial_content(
-            bot, guild_id, normalized_platform, normalized_target,
+        initial_content = await self.fetch_latest_content(bot, normalized_platform, normalized_target)
+        initial_content_found = initial_content is not None
+        initial_last_seen_content_id = (
+            initial_content.content_id if initial_content and normalized_platform == "youtube" else None
         )
 
         async with bot.database.session() as session:  # type: ignore[attr-defined]
@@ -81,7 +70,6 @@ class NotificationService:
                 announce_channel_id=announce_channel_id,
                 mention_role_id=mention_role_id,
                 last_seen_content_id=initial_last_seen_content_id,
-                preserve_existing_cursor=normalized_platform == "tiktok",
             )
         return subscription, initial_content_found
 
@@ -112,18 +100,17 @@ class NotificationService:
     ):
         normalized_platform = self.normalize_platform(platform)
         normalized_target = self.normalize_target(normalized_platform, target)
+        initial_content = await self.fetch_latest_content(bot, normalized_platform, normalized_target)
+        initial_content_found = initial_content is not None
+        initial_last_seen_content_id = (
+            initial_content.content_id if initial_content and normalized_platform == "youtube" else None
+        )
+
         async with bot.database.session() as session:  # type: ignore[attr-defined]
             repo = NotificationSubscriptionRepository(session)
-            subscription = await repo.get_by_id(subscription_id, lock=True)
+            subscription = await repo.get_by_id(subscription_id)
             if subscription is None or subscription.guild_id != guild_id:
-                return None, False
-            same_tiktok_target = (
-                normalized_platform == "tiktok"
-                and (subscription.platform, subscription.target) == (normalized_platform, normalized_target)
-            )
-            initial_last_seen_content_id, initial_content_found = (None, False) if same_tiktok_target else (
-                await self._initial_content(bot, guild_id, normalized_platform, normalized_target)
-            )
+                return None, None, False
             subscription = await repo.update_subscription(
                 subscription,
                 platform=normalized_platform,
@@ -181,10 +168,6 @@ class NotificationService:
         ):
             return
 
-        if subscription.platform == "tiktok":
-            await self._process_tiktok_subscription(bot, subscription)
-            return
-
         try:
             content = await self.fetch_latest_content(bot, subscription.platform, subscription.target)
         except Exception:
@@ -193,70 +176,41 @@ class NotificationService:
         if content is None or content.content_id == subscription.last_seen_content_id:
             return
 
-        if await self._announce(bot, subscription, content):
-            async with bot.database.session() as session:  # type: ignore[attr-defined]
-                repo = NotificationSubscriptionRepository(session)
-                await repo.update_last_seen_content_id(subscription.id, content.content_id)
-
-    async def _process_tiktok_subscription(self, bot, subscription) -> None:
-        target = subscription.target
-        try:
-            posts = await self._fetch_tiktok_posts(bot, subscription.guild_id, target)
-        except TikTokSourceError:
-            return
-        if not posts:
-            return
-        async with bot.database.session() as session:
-            current = await NotificationSubscriptionRepository(session).get_by_id(subscription.id, lock=True)
-            if current is None or not current.enabled or (current.platform, current.target) != ("tiktok", target):
-                return
-            cursor = _tiktok_cursor(current.last_seen_content_id)
-            for post in sorted(posts, key=_post_position):
-                position = _post_position(post)
-                if position <= cursor:
-                    continue
-                nonce = hashlib.blake2s(f"social:{current.id}:{post.content_id}".encode(), digest_size=12).hexdigest()
-                if not await self._announce(bot, current, post, nonce=nonce):
-                    return
-                cursor = position
-                current.last_seen_content_id = f"{post.published_at}:{post.content_id}"
-
-    async def _announce(self, bot, subscription, content: NotificationContent, *, nonce: str | None = None) -> bool:
         guild = bot.get_guild(subscription.guild_id)
         if guild is None:
-            return False
+            return
 
         channel = guild.get_channel(subscription.announce_channel_id)
         if not isinstance(channel, discord.TextChannel):
-            return False
+            return
 
         bot_member = guild.me or guild.get_member(bot.user.id)  # type: ignore[attr-defined]
         if bot_member is None:
-            return False
+            return
         permissions = channel.permissions_for(bot_member)
         if not (permissions.view_channel and permissions.send_messages and permissions.embed_links):
-            return False
+            return
 
         embed = self._build_announcement_embed(content)
         try:
-            role = guild.get_role(subscription.mention_role_id) if subscription.mention_role_id else None
-            message_content = self._build_announcement_message(content, role)
-            allowed_mentions = discord.AllowedMentions(roles=[role] if role else False, everyone=False, users=False, replied_user=False)
-            await channel.send(content=message_content, embed=embed, allowed_mentions=allowed_mentions, nonce=nonce)
-        except (discord.HTTPException, aiohttp.ClientError, TimeoutError):
-            return False
-        return True
+            message_content = self._build_announcement_message(subscription, content, guild)
+            allowed_mentions = discord.AllowedMentions(roles=True)
+            await channel.send(content=message_content, embed=embed, allowed_mentions=allowed_mentions)
+        except discord.HTTPException:
+            return
+
+        async with bot.database.session() as session:  # type: ignore[attr-defined]
+            repo = NotificationSubscriptionRepository(session)
+            await repo.update_last_seen_content_id(subscription.id, content.content_id)
 
     def normalize_platform(self, platform: str) -> str:
         normalized = platform.strip().lower()
-        if normalized not in {"youtube", "twitch", "kick", "tiktok"}:
+        if normalized not in NOTIFICATION_PLATFORMS:
             raise ValueError("unsupported_platform")
         return normalized
 
     def normalize_target(self, platform: str, target: str) -> str:
         raw = target.strip()
-        if platform == "tiktok":
-            return normalize_tiktok_target(raw)
         if platform == "youtube":
             if "/channel/" in raw:
                 raw = raw.split("/channel/", 1)[1].split("/", 1)[0]
@@ -440,7 +394,7 @@ class NotificationService:
             title=content.title,
             url=content.url,
             description=content.description,
-            color={"Twitch": discord.Color.purple(), "TikTok": 0x252A37}.get(content.platform_label, discord.Color.red()),
+            color=discord.Color.purple() if content.platform_label == "Twitch" else discord.Color.red(),
         )
         embed.add_field(name="Plattform", value=content.platform_label, inline=True)
         embed.add_field(name="Creator", value=content.creator_name, inline=True)
@@ -449,12 +403,19 @@ class NotificationService:
             embed.set_image(url=content.thumbnail_url)
         return embed
 
-    def _build_announcement_message(self, content: NotificationContent, role: discord.Role | None) -> str:
-        prefix = f"{role.mention} " if role else ""
-        creator = discord.utils.escape_markdown(content.creator_name)
-        if content.platform_label == "TikTok":
-            return f"{prefix}{creator} hat ein neues Video auf TikTok veröffentlicht."
-        return f"{prefix}{creator} ist jetzt live!"
+    def _build_announcement_message(
+        self,
+        subscription,
+        content: NotificationContent,
+        guild: discord.Guild,
+    ) -> str:
+        prefix = ""
+        mention_role_id = getattr(subscription, "mention_role_id", None)
+        if mention_role_id:
+            role = guild.get_role(mention_role_id)
+            if role is not None:
+                prefix = f"{role.mention} "
+        return f"{prefix}{content.creator_name} ist jetzt live!"
 
     def _parse_kick_channel_payload(self, slug: str, payload: dict[str, Any]) -> NotificationContent | None:
         livestream = payload.get("stream") or payload.get("livestream") or payload.get("broadcast")

@@ -23,7 +23,6 @@ from bot.database.models.scheduled_message import ScheduledMessage
 from bot.database.models.stat_channel import StatChannel
 from bot.database.models.temp_voice import TempVoiceChannel
 from bot.database.models.ticket import Ticket, TicketNote, TicketPanel
-from bot.database.models.tiktok_account import TikTokAccount, TikTokGuildLink
 from bot.database.models.verification import VerificationSettings
 
 __all__ = [
@@ -56,7 +55,5 @@ __all__ = [
     "Ticket",
     "TicketNote",
     "TicketPanel",
-    "TikTokAccount",
-    "TikTokGuildLink",
     "VerificationSettings",
 ]
